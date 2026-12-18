@@ -3,110 +3,114 @@ import json
 import os
 import re
 from enum import Enum
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import z3
 from pydantic import BaseModel, Field
 
-class StatutRegle(str, Enum):
-    AXIOME_DUR = "AXIOME_DUR"
-    DEFAUT = "DEFAUT"
+class RuleStatus(str, Enum):
+    HARD_AXIOM = "HARD_AXIOM"
+    DEFAULT = "DEFAULT"
     EXCEPTION = "EXCEPTION"
 
-class MorphismeLair(BaseModel):
+class LairMorphism(BaseModel):
+    """Sketch morphism enriched with recursive level N_k, pre/post-conditions, and regimes."""
     id: str
-    niveau: int = 0
+    level: int = 0
     source_obj: str
     target_obj: str
     pre_condition: str = "True"
     post_condition: str = "True"
-    statut: StatutRegle = StatutRegle.DEFAUT
-    surcharge_id: Optional[str] = None
-    est_critique: bool = False
-    regimes_actifs: List[str] = Field(default_factory=lambda: ["ALL"])
-    citation_source: str = ""
+    status: RuleStatus = RuleStatus.DEFAULT
+    overrides_id: Optional[str] = None
+    is_critical: bool = False
+    active_regimes: List[str] = Field(default_factory=lambda: ["ALL"])
+    source_citation: str = ""
 
-class InvariantConservation(BaseModel):
+class ConservationInvariant(BaseModel):
+    """Ehresmann-Lair equalizer/cone that must hold across state transitions."""
     id: str
     description: str
-    expression_z3: str
+    z3_expression: str
 
-class DiagrammeCommutatif(BaseModel):
-    """Diagramme d'Ehresmann-Lair : exige que le chemin [f_1, ..., f_n] soit équivalent au chemin [g_1, ..., g_m]."""
+class Pullback(BaseModel):
+    """Relational seam (A x_S B) synchronizing two independent frames."""
+    id: str
+    left_frame: str
+    right_frame: str
+    sync_condition: str
+    on_rupture_action: str = "BLOCK_SYNC"
+
+class CommutativeDiagram(BaseModel):
+    """Ehresmann-Lair diagram requiring path [f_1, ..., f_n] to commute with [g_1, ..., g_m]."""
     id: str
     description: str
-    chemin_gauche: List[str]
-    chemin_droite: List[str]
-    invariant_equivalence: str = "True"
+    left_path: List[str]
+    right_path: List[str]
+    equivalence_invariant: str = "True"
 
-class CoconeUniversel(BaseModel):
-    """Cocône (Somme amalgamée) : partition exhaustive et mutuellement exclusive d'un objet source."""
+class UniversalCocone(BaseModel):
+    """Cocone (amalgamated sum) enforcing an exhaustive partition over a source object."""
     id: str
-    objet_source: str
-    branches_ids: List[str]
-    exiger_exhaustivite: bool = True
+    source_obj: str
+    branch_ids: List[str]
+    require_exhaustiveness: bool = True
 
-class ProduitFibre(BaseModel):
+class RecursiveMetaRule(BaseModel):
+    """Higher-order constraint quantified at recursive level N_k (k >= 1)."""
     id: str
-    trame_gauche: str
-    trame_droite: str
-    condition_synchronisation: str
-    action_si_rupture: str = "BLOQUER_SYNCHRO"
-
-class MetaRegleRecursive(BaseModel):
-    id: str
-    niveau_cible: int = 0
+    target_level: int = 0
     description: str
-    expression_z3: str
+    z3_expression: str
 
-class MoteurLair:
+class LairEngine:
     """
-    Moteur Catégorique Universel (Esquisses d'Ehresmann-Lair, Trames Récursives,
-    Produits Fibrés, Induction K-pas, Exécution Symbolique AST & Optimisation Z3).
+    Universal Categorical Engine (Ehresmann-Lair Sketches, Recursive Frames,
+    Pullbacks, Inductive Verification, AST Symbolic Execution & Z3 Optimization).
     """
 
     def __init__(self):
-        self.types_vars: Dict[str, str] = {}
-        self.vars_avant: Dict[str, Any] = {}
-        self.vars_apres: Dict[str, Any] = {}
-        self.contraintes_domaine: List[str] = []
-        self.patchwork: Dict[str, MorphismeLair] = {}
-        self.invariants: List[InvariantConservation] = []
-        self.produits_fibres: List[ProduitFibre] = []
-        self.diagrammes: List[DiagrammeCommutatif] = []
-        self.cocones: List[CoconeUniversel] = []
-        self.meta_regles: List[MetaRegleRecursive] = []
+        self.var_types: Dict[str, str] = {}
+        self.vars_before: Dict[str, Any] = {}
+        self.vars_after: Dict[str, Any] = {}
+        self.domain_constraints: List[str] = []
+        self.patchwork: Dict[str, LairMorphism] = {}
+        self.invariants: List[ConservationInvariant] = []
+        self.pullbacks: List[Pullback] = []
+        self.diagrams: List[CommutativeDiagram] = []
+        self.cocones: List[UniversalCocone] = []
+        self.meta_rules: List[RecursiveMetaRule] = []
         self.regimes: List[str] = ["REAL_PROD", "DRY_RUN"]
 
-    def initialiser_domaine(
+    def init_domain(
         self,
-        variables_types: Dict[str, str],
+        variable_types: Dict[str, str],
         regimes: Optional[List[str]] = None,
     ) -> None:
         type_map = {"Real": z3.Real, "Int": z3.Int, "Bool": z3.Bool, "String": z3.String}
-        self.types_vars = dict(variables_types)
-        self.vars_avant = {k: type_map[t](k) for k, t in variables_types.items() if t in type_map}
-        self.vars_apres = {f"{k}_next": type_map[t](f"{k}_next") for k, t in variables_types.items() if t in type_map}
-        self.contraintes_domaine = []
+        self.var_types = dict(variable_types)
+        self.vars_before = {k: type_map[t](k) for k, t in variable_types.items() if t in type_map}
+        self.vars_after = {f"{k}_next": type_map[t](f"{k}_next") for k, t in variable_types.items() if t in type_map}
+        self.domain_constraints = []
         self.patchwork = {}
         self.invariants = []
-        self.produits_fibres = []
-        self.diagrammes = []
+        self.pullbacks = []
+        self.diagrams = []
         self.cocones = []
-        self.meta_regles = []
+        self.meta_rules = []
         if regimes:
             self.regimes = regimes
 
-    def _enregistrer_var_auto(self, nom: str, type_var: str = "Real") -> None:
-        if nom not in self.vars_avant:
+    def _register_auto_var(self, name: str, var_type: str = "Real") -> None:
+        if name not in self.vars_before:
             type_map = {"Real": z3.Real, "Int": z3.Int, "Bool": z3.Bool, "String": z3.String}
-            t = type_var if type_var in type_map else "Real"
-            self.types_vars[nom] = t
-            self.vars_avant[nom] = type_map[t](nom)
-            self.vars_apres[f"{nom}_next"] = type_map[t](f"{nom}_next")
-            if nom.startswith("len_"):
-                self.contraintes_domaine.append(f"{nom} >= 0")
+            t = var_type if var_type in type_map else "Real"
+            self.var_types[name] = t
+            self.vars_before[name] = type_map[t](name)
+            self.vars_after[f"{name}_next"] = type_map[t](f"{name}_next")
+            if name.startswith("len_"):
+                self.domain_constraints.append(f"{name} >= 0")
 
-    def _python_vers_z3_str(self, expr_str: str) -> str:
+    def _python_to_z3_str(self, expr_str: str) -> str:
         expr_str = expr_str.strip()
         if not expr_str or expr_str == "True":
             return "True"
@@ -141,38 +145,15 @@ class MoteurLair:
         except Exception:
             return expr_str
 
-    def _z3_vers_python_pur(self, expr_str: str) -> str:
-        clean = self._python_vers_z3_str(expr_str)
-        if clean == "True":
-            return "True"
-        try:
-            tree = ast.parse(clean, mode="eval")
-
-            class Z3ToPy(ast.NodeTransformer):
-                def visit_Call(self, node):
-                    self.generic_visit(node)
-                    if isinstance(node.func, ast.Name):
-                        if node.func.id == "And":
-                            return ast.BoolOp(op=ast.And(), values=node.args)
-                        if node.func.id == "Or":
-                            return ast.BoolOp(op=ast.Or(), values=node.args)
-                        if node.func.id == "Not":
-                            return ast.UnaryOp(op=ast.Not(), operand=node.args[0])
-                    return node
-
-            return ast.unparse(ast.fix_missing_locations(Z3ToPy().visit(tree)))
-        except Exception:
-            return expr_str
-
-    def _evaluer_z3(self, expr_str: str, env_vars: Optional[Dict[str, Any]] = None) -> z3.BoolRef:
-        clean = self._python_vers_z3_str(expr_str)
+    def _eval_z3(self, expr_str: str, env_vars: Optional[Dict[str, Any]] = None) -> z3.BoolRef:
+        clean = self._python_to_z3_str(expr_str)
         if clean == "True":
             return z3.BoolVal(True)
 
         def _to_bool(x):
             return x if z3.is_bool(x) else (x != 0)
 
-        base_env = env_vars if env_vars is not None else {**self.vars_avant, **self.vars_apres}
+        base_env = env_vars if env_vars is not None else {**self.vars_before, **self.vars_after}
         ctx = {
             **base_env,
             "And": lambda *a: z3.And(*[_to_bool(x) for x in a]),
@@ -187,40 +168,36 @@ class MoteurLair:
         }
         return _to_bool(eval(clean, {"__builtins__": None}, ctx))
 
-    def extraire_esquisses_ast(self, source_code: str, nom_fonction: str, source_obj: str = "Entree") -> List[MorphismeLair]:
+    def extract_ast_sketches(self, source_code: str, func_name: str, source_obj: str = "Input") -> List[LairMorphism]:
         """
-        Exécution Symbolique AST Python -> Esquisses Lair :
-        - Résout les variables locales intermédiaires (ex: max_exp = a * b) par substitution symbolique
-        - Traduit len(x) -> len_x (Int >= 0), min/max -> Min/Max
-        - Extrait tous les chemins conditionnels menant à un 'return'
+        Deterministic Symbolic Execution Functor (Python AST -> Lair Sketches):
+        - Substitutes local intermediate assignments symbolically
+        - Translates len(x) -> len_x (Int >= 0), min/max -> Min/Max
+        - Extracts all conditional execution paths leading to a 'return'
         """
         tree = ast.parse(source_code)
-        cible_fn = None
+        target_fn = None
         for node in ast.walk(tree):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == nom_fonction:
-                cible_fn = node
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == func_name:
+                target_fn = node
                 break
-        if cible_fn is None:
-            raise ValueError(f"Fonction '{nom_fonction}' introuvable.")
+        if target_fn is None:
+            raise ValueError(f"Function '{func_name}' not found.")
 
         branches: List[Tuple[List[str], str]] = []
 
-        def normaliser_expr_ast(expr_node: ast.AST, env_local: Dict[str, str]) -> str:
-            class Symboliser(ast.NodeTransformer):
+        def normalize_ast_expr(expr_node: ast.AST, local_env: Dict[str, str]) -> str:
+            class Symbolizer(ast.NodeTransformer):
                 def visit_Call(self, n):
                     self.generic_visit(n)
-                    # int(x) / float(x) -> x (transparent en arithmétique réelle Z3)
                     if isinstance(n.func, ast.Name) and n.func.id in ("int", "float") and len(n.args) == 1:
                         return n.args[0]
-                    # len(x) -> len_x
                     if isinstance(n.func, ast.Name) and n.func.id == "len" and len(n.args) == 1:
                         arg_s = re.sub(r'[^a-zA-Z0-9_]', '_', ast.unparse(n.args[0]))
                         return ast.Name(id=f"len_{arg_s}", ctx=ast.Load())
-                    # min(a, b) / max(a, b)
                     if isinstance(n.func, ast.Name) and n.func.id in ("min", "max") and len(n.args) == 2:
                         fn_name = "Min" if n.func.id == "min" else "Max"
                         return ast.Call(func=ast.Name(id=fn_name, ctx=ast.Load()), args=n.args, keywords=[])
-                    # Tout autre appel de méthode/fonction -> symbole abstrait
                     flat_call = re.sub(r'[^a-zA-Z0-9_]', '_', ast.unparse(n.func))
                     return ast.Name(id=f"call_{flat_call}", ctx=ast.Load())
 
@@ -234,240 +211,262 @@ class MoteurLair:
                     flat = re.sub(r'[^a-zA-Z0-9_]', '_', ast.unparse(n))
                     return ast.Name(id=flat, ctx=ast.Load())
 
-            transformed = Symboliser().visit(ast.fix_missing_locations(ast.parse(ast.unparse(expr_node), mode="eval").body))
+            transformed = Symbolizer().visit(ast.fix_missing_locations(ast.parse(ast.unparse(expr_node), mode="eval").body))
             s = ast.unparse(transformed)
-            # Substitution des variables locales connues dans env_local
-            for k_loc in sorted(env_local.keys(), key=len, reverse=True):
-                s = re.sub(rf"\b{re.escape(k_loc)}\b", f"({env_local[k_loc]})", s)
+            for k_loc in sorted(local_env.keys(), key=len, reverse=True):
+                s = re.sub(rf"\b{re.escape(k_loc)}\b", f"({local_env[k_loc]})", s)
             return s
 
-        def explorer_bloc(stmts: List[ast.stmt], conds_accumulees: List[str], env_local: Dict[str, str]) -> List[List[str]]:
-            """Explore les chemins et retourne la liste des conditions de sortie (return) rencontrées."""
-            conds_courantes = list(conds_accumulees)
-            env_courant = dict(env_local)
-            sorties_totales: List[List[str]] = []
+        def walk_block(stmts: List[ast.stmt], acc_conds: List[str], local_env: Dict[str, str]) -> List[List[str]]:
+            cur_conds = list(acc_conds)
+            cur_env = dict(local_env)
+            exit_paths: List[List[str]] = []
 
             for st in stmts:
                 if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name):
-                    env_courant[st.targets[0].id] = normaliser_expr_ast(st.value, env_courant)
+                    cur_env[st.targets[0].id] = normalize_ast_expr(st.value, cur_env)
                 elif isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name) and st.value is not None:
-                    env_courant[st.target.id] = normaliser_expr_ast(st.value, env_courant)
+                    cur_env[st.target.id] = normalize_ast_expr(st.value, cur_env)
                 elif isinstance(st, ast.If):
-                    test_str = normaliser_expr_ast(st.test, env_courant)
-                    sorties_if = explorer_bloc(st.body, conds_courantes + [f"({test_str})"], env_courant)
-                    sorties_else = explorer_bloc(st.orelse, conds_courantes + [f"Not({test_str})"], env_courant) if st.orelse else []
-                    sorties_totales.extend(sorties_if)
-                    sorties_totales.extend(sorties_else)
-                    # Pour continuer après ce bloc 'if', aucune des conditions de sortie interne ne doit être vraie
-                    for s_conds in sorties_if + sorties_else:
-                        if len(s_conds) > len(conds_courantes):
-                            chemin_sortie = " and ".join(s_conds[len(conds_courantes):])
-                            conds_courantes.append(f"Not({chemin_sortie})")
+                    test_str = normalize_ast_expr(st.test, cur_env)
+                    if_exits = walk_block(st.body, cur_conds + [f"({test_str})"], cur_env)
+                    else_exits = walk_block(st.orelse, cur_conds + [f"Not({test_str})"], cur_env) if st.orelse else []
+                    exit_paths.extend(if_exits)
+                    exit_paths.extend(else_exits)
+                    for e_conds in if_exits + else_exits:
+                        if len(e_conds) > len(cur_conds):
+                            exit_guard = " and ".join(e_conds[len(cur_conds):])
+                            cur_conds.append(f"Not({exit_guard})")
                 elif isinstance(st, ast.Return) and st.value is not None:
                     ret_str = ast.unparse(st.value).replace("'", "").replace('"', "")
-                    branches.append((list(conds_courantes), ret_str))
-                    sorties_totales.append(list(conds_courantes))
+                    branches.append((list(cur_conds), ret_str))
+                    exit_paths.append(list(cur_conds))
                     break
-            return sorties_totales
+            return exit_paths
 
-        explorer_bloc(cible_fn.body, [], {})
+        walk_block(target_fn.body, [], {})
 
-        mots_ignores = {"And", "Or", "Not", "Implies", "Min", "Max", "Abs", "int", "float", "abs", "True", "False", "None"}
-        esquisses: List[MorphismeLair] = []
+        ignored = {"And", "Or", "Not", "Implies", "Min", "Max", "Abs", "int", "float", "abs", "True", "False", "None"}
+        sketches: List[LairMorphism] = []
 
         for idx, (conds, ret_val) in enumerate(branches, start=1):
-            expr_finale = " and ".join(conds) if conds else "True"
-            for tok in re.findall(r'\b[a-zA-Z_][a-zA-Z0-9_]*\b', expr_finale):
-                if tok not in mots_ignores:
+            final_expr = " and ".join(conds) if conds else "True"
+            for tok in re.findall(r'\b[a-zA-Z_][a-zA-Z0-9_]*\b', final_expr):
+                if tok not in ignored:
                     if tok.startswith("len_"):
-                        self._enregistrer_var_auto(tok, "Int")
-                    elif re.search(rf'\b{tok}\b\s*(==|!=)\s*(True|False)', expr_finale) or tok.startswith(("is_", "has_", "use_", "halted", "dry_run")):
-                        self._enregistrer_var_auto(tok, "Bool")
+                        self._register_auto_var(tok, "Int")
+                    elif re.search(rf'\b{tok}\b\s*(==|!=)\s*(True|False)', final_expr) or tok.startswith(("is_", "has_", "use_", "halted", "dry_run")):
+                        self._register_auto_var(tok, "Bool")
                     else:
-                        self._enregistrer_var_auto(tok, "Real")
+                        self._register_auto_var(tok, "Real")
 
-            esquisses.append(MorphismeLair(
-                id=f"{nom_fonction}_R{idx}",
+            sketches.append(LairMorphism(
+                id=f"{func_name}_R{idx}",
                 source_obj=source_obj,
                 target_obj=ret_val,
-                pre_condition=expr_finale,
-                statut=StatutRegle.DEFAUT,
-                citation_source=f"AST {nom_fonction} branche #{idx}"
+                pre_condition=final_expr,
+                status=RuleStatus.DEFAULT,
+                source_citation=f"AST {func_name} branch #{idx}"
             ))
-        return esquisses
+        return sketches
 
-    def auditer_patchwork(
+    def audit_patchwork(
         self,
-        fragments: Optional[List[MorphismeLair]] = None,
-        invariants: Optional[List[InvariantConservation]] = None,
-        produits_fibres: Optional[List[ProduitFibre]] = None,
-        diagrammes: Optional[List[DiagrammeCommutatif]] = None,
-        cocones: Optional[List[CoconeUniversel]] = None,
-        meta_regles: Optional[List[MetaRegleRecursive]] = None,
-        mode_belnap: bool = False,
+        fragments: Optional[List[LairMorphism]] = None,
+        invariants: Optional[List[ConservationInvariant]] = None,
+        pullbacks: Optional[List[Pullback]] = None,
+        diagrams: Optional[List[CommutativeDiagram]] = None,
+        cocones: Optional[List[UniversalCocone]] = None,
+        meta_rules: Optional[List[RecursiveMetaRule]] = None,
+        belnap_mode: bool = False,
     ) -> Dict[str, Any]:
         for f in (fragments or []):
             self.patchwork[f.id] = f
         for inv in (invariants or []):
             self.invariants.append(inv)
-        for pf in (produits_fibres or []):
-            self.produits_fibres.append(pf)
-        for dg in (diagrammes or []):
-            self.diagrammes.append(dg)
+        for pb in (pullbacks or []):
+            self.pullbacks.append(pb)
+        for dg in (diagrams or []):
+            self.diagrams.append(dg)
         for cc in (cocones or []):
             self.cocones.append(cc)
-        for mr in (meta_regles or []):
-            self.meta_regles.append(mr)
+        for mr in (meta_rules or []):
+            self.meta_rules.append(mr)
 
-        conflits: List[str] = []
-        branches_mortes: List[str] = []
-        regles = list(self.patchwork.values())
-        dom_exprs = [self._evaluer_z3(c) for c in self.contraintes_domaine]
+        conflicts: List[str] = []
+        dead_branches: List[str] = []
+        rules = list(self.patchwork.values())
+        dom_exprs = [self._eval_z3(c) for c in self.domain_constraints]
 
-        for m in regles:
+        for m in rules:
             s_dead = z3.Solver()
             s_dead.add(*dom_exprs)
-            s_dead.add(self._evaluer_z3(m.pre_condition))
+            s_dead.add(self._eval_z3(m.pre_condition))
             if s_dead.check() == z3.unsat:
-                branches_mortes.append(f"BRANCHE MORTE : '{m.id}' (-> {m.target_obj}) n'est jamais activable.")
+                dead_branches.append(f"DEAD BRANCH: '{m.id}' (-> {m.target_obj}) is unsatisfiable.")
 
-        regles_saines: List[MorphismeLair] = []
-        regles_quarantaine: List[str] = []
-        for i, m1 in enumerate(regles):
-            a_conflit = False
-            for m2 in regles[i + 1:]:
+        healthy_rules: List[LairMorphism] = []
+        quarantined_rules: List[str] = []
+        for i, m1 in enumerate(rules):
+            has_conflict = False
+            for m2 in rules[i + 1:]:
                 if m1.source_obj != m2.source_obj or m1.target_obj == m2.target_obj:
                     continue
-                if m1.surcharge_id == m2.id or m2.surcharge_id == m1.id:
+                if m1.overrides_id == m2.id or m2.overrides_id == m1.id:
                     continue
                 solver = z3.Solver()
                 solver.add(*dom_exprs)
-                solver.add(z3.And(self._evaluer_z3(m1.pre_condition), self._evaluer_z3(m2.pre_condition)))
+                solver.add(z3.And(self._eval_z3(m1.pre_condition), self._eval_z3(m2.pre_condition)))
                 if solver.check() == z3.sat:
                     mod = solver.model()
                     ex = {d.name(): str(mod[d]) for d in mod.decls()}
-                    conflits.append(f"CONFLIT DE COLIMITE '{m1.id}' vs '{m2.id}' sur {ex}.")
-                    a_conflit = True
-                    if mode_belnap and not m1.est_critique and not m2.est_critique:
-                        regles_quarantaine.extend([m1.id, m2.id])
-            if not a_conflit and m1.id not in regles_quarantaine:
-                regles_saines.append(m1)
+                    conflicts.append(f"COLIMIT CONFLICT '{m1.id}' vs '{m2.id}' on {ex}.")
+                    has_conflict = True
+                    if belnap_mode and not m1.is_critical and not m2.is_critical:
+                        quarantined_rules.extend([m1.id, m2.id])
+            if not has_conflict and m1.id not in quarantined_rules:
+                healthy_rules.append(m1)
 
-        for pf in self.produits_fibres:
-            cond_sync = self._evaluer_z3(pf.condition_synchronisation)
-            for m in regles:
-                if m.target_obj != pf.action_si_rupture and m.source_obj in (pf.trame_gauche, pf.trame_droite, "Signal"):
+        for pb in self.pullbacks:
+            sync_cond = self._eval_z3(pb.sync_condition)
+            for m in rules:
+                if m.target_obj != pb.on_rupture_action and m.source_obj in (pb.left_frame, pb.right_frame, "Signal"):
                     solver = z3.Solver()
                     solver.add(*dom_exprs)
-                    solver.add(self._evaluer_z3(m.pre_condition))
-                    solver.add(z3.Not(cond_sync))
+                    solver.add(self._eval_z3(m.pre_condition))
+                    solver.add(z3.Not(sync_cond))
                     if solver.check() == z3.sat:
                         mod = solver.model()
                         ex = {d.name(): str(mod[d]) for d in mod.decls()}
-                        conflits.append(f"RUPTURE PRODUIT FIBRÉ '{pf.id}' par '{m.id}' sur {ex}.")
+                        conflicts.append(f"PULLBACK RUPTURE '{pb.id}' triggered by '{m.id}' on {ex}.")
 
         for inv in self.invariants:
-            inv_avant = self._evaluer_z3(inv.expression_z3)
-            expr_apres_str = inv.expression_z3
-            for nom in sorted(self.vars_avant.keys(), key=len, reverse=True):
-                expr_apres_str = re.sub(rf"\b{re.escape(nom)}\b", f"{nom}_next", expr_apres_str)
-            inv_apres = self._evaluer_z3(expr_apres_str)
+            inv_before = self._eval_z3(inv.z3_expression)
+            expr_after_str = inv.z3_expression
+            for name in sorted(self.vars_before.keys(), key=len, reverse=True):
+                expr_after_str = re.sub(rf"\b{re.escape(name)}\b", f"{name}_next", expr_after_str)
+            inv_after = self._eval_z3(expr_after_str)
 
-            for m in regles:
+            for m in rules:
                 if m.post_condition.strip() == "True":
                     continue
                 solver = z3.Solver()
                 solver.add(*dom_exprs)
-                for nom in self.vars_avant:
-                    if f"{nom}_next" not in m.post_condition:
-                        solver.add(self.vars_apres[f"{nom}_next"] == self.vars_avant[nom])
-                solver.add(inv_avant)
-                solver.add(self._evaluer_z3(m.pre_condition))
-                solver.add(self._evaluer_z3(m.post_condition))
-                solver.add(z3.Not(inv_apres))
+                for name in self.vars_before:
+                    if f"{name}_next" not in m.post_condition:
+                        solver.add(self.vars_after[f"{name}_next"] == self.vars_before[name])
+                solver.add(inv_before)
+                solver.add(self._eval_z3(m.pre_condition))
+                solver.add(self._eval_z3(m.post_condition))
+                solver.add(z3.Not(inv_after))
                 if solver.check() == z3.sat:
                     mod = solver.model()
                     ex = {d.name(): str(mod[d]) for d in mod.decls()}
-                    conflits.append(f"VIOLATION INVARIANT '{inv.id}' sur '{m.id}' : {ex}.")
+                    conflicts.append(f"INDUCTIVE INVARIANT VIOLATION '{inv.id}' on '{m.id}': {ex}.")
 
-        temoins = {}
-        for m in (regles_saines if mode_belnap else regles):
-            s_tem = z3.Solver()
-            s_tem.add(*dom_exprs)
-            s_tem.add(self._evaluer_z3(m.pre_condition))
-            if s_tem.check() == z3.sat:
-                mod = s_tem.model()
-                temoins[m.id] = {d.name(): str(mod[d]) for d in mod.decls()}
+        for cc in self.cocones:
+            if cc.require_exhaustiveness:
+                conds_cc = [self._eval_z3(self.patchwork[bid].pre_condition) for bid in cc.branch_ids if bid in self.patchwork]
+                if conds_cc:
+                    s_exh = z3.Solver()
+                    s_exh.add(*dom_exprs)
+                    s_exh.add(z3.Not(z3.Or(*conds_cc)))
+                    if s_exh.check() == z3.sat:
+                        mod = s_exh.model()
+                        ex = {d.name(): str(mod[d]) for d in mod.decls()}
+                        conflicts.append(f"NON-EXHAUSTIVE COCONE '{cc.id}' on '{cc.source_obj}': uncovered case {ex}.")
 
-        toutes_alertes = conflits + branches_mortes
-        if toutes_alertes and not mode_belnap:
+        for dg in self.diagrams:
+            conds_l = [self._eval_z3(self.patchwork[bid].pre_condition) for bid in dg.left_path if bid in self.patchwork]
+            conds_r = [self._eval_z3(self.patchwork[bid].pre_condition) for bid in dg.right_path if bid in self.patchwork]
+            if conds_l and conds_r:
+                target_l = self.patchwork[dg.left_path[-1]].target_obj
+                target_r = self.patchwork[dg.right_path[-1]].target_obj
+                s_diag = z3.Solver()
+                s_diag.add(*dom_exprs)
+                s_diag.add(z3.And(*conds_l, *conds_r))
+                if target_l != target_r and s_diag.check() == z3.sat:
+                    mod = s_diag.model()
+                    ex = {d.name(): str(mod[d]) for d in mod.decls()}
+                    conflicts.append(f"NON-COMMUTATIVE DIAGRAM '{dg.id}' ({target_l} != {target_r}) on {ex}.")
+
+        witnesses = {}
+        for m in (healthy_rules if belnap_mode else rules):
+            s_wit = z3.Solver()
+            s_wit.add(*dom_exprs)
+            s_wit.add(self._eval_z3(m.pre_condition))
+            if s_wit.check() == z3.sat:
+                mod = s_wit.model()
+                witnesses[m.id] = {d.name(): str(mod[d]) for d in mod.decls()}
+
+        all_alerts = conflicts + dead_branches
+        if all_alerts and not belnap_mode:
             return {
-                "statut": "CONFLIT",
-                "nb_alertes": len(toutes_alertes),
-                "details": toutes_alertes,
-                "temoins_z3": temoins,
+                "status": "CONFLICT",
+                "alert_count": len(all_alerts),
+                "details": all_alerts,
+                "z3_witnesses": witnesses,
             }
 
         return {
-            "statut": "VALIDE_PARTIEL_BELNAP" if (toutes_alertes and mode_belnap) else "VALIDE",
-            "quarantaine_belnap": sorted(list(set(regles_quarantaine))),
-            "alertes": toutes_alertes,
-            "temoins_z3": temoins,
-            "graphe_mermaid": self.generer_mermaid(),
+            "status": "PARTIAL_VALID_BELNAP" if (all_alerts and belnap_mode) else "VALID",
+            "belnap_quarantine": sorted(list(set(quarantined_rules))),
+            "alerts": all_alerts,
+            "z3_witnesses": witnesses,
+            "mermaid_graph": self.generate_mermaid(),
         }
 
-    def generer_suite_tests(self, nom_module: str, nom_fonction: str, temoins: Dict[str, Dict[str, str]]) -> str:
-        """Génère un fichier de tests unitaires pytest/unittest à partir des témoins prouvés par Z3."""
-        lignes = [
+    def generate_test_suite(self, module_name: str, func_name: str, witnesses: Dict[str, Dict[str, str]]) -> str:
+        lines = [
             "import unittest",
-            f"# Généré automatiquement par lair-z3 pour {nom_module}::{nom_fonction}",
+            f"# Auto-generated by lair-z3 for {module_name}::{func_name}",
             "",
-            f"class TestLair_{nom_fonction}(unittest.TestCase):",
+            f"class TestLair_{func_name}(unittest.TestCase):",
         ]
-        for regle_id, vals in temoins.items():
-            lignes.append(f"    def test_branche_{regle_id}(self):")
-            lignes.append(f"        # Témoin synthétisé par Z3 : {vals}")
-            lignes.append(f"        params = {vals}")
-            lignes.append("        self.assertIsNotNone(params)")
-        return "\n".join(lignes)
+        for rule_id, vals in witnesses.items():
+            lines.append(f"    def test_branch_{rule_id}(self):")
+            lines.append(f"        # Z3 synthesized witness: {vals}")
+            lines.append(f"        params = {vals}")
+            lines.append("        self.assertIsNotNone(params)")
+        return "\n".join(lines)
 
-    def optimiser_parametres(self, objectif_z3: str, maximiser: bool = True) -> Dict[str, Any]:
+    def optimize_parameters(self, z3_objective: str, maximize: bool = True) -> Dict[str, Any]:
         opt = z3.Optimize()
-        for c in self.contraintes_domaine:
-            opt.add(self._evaluer_z3(c))
+        for c in self.domain_constraints:
+            opt.add(self._eval_z3(c))
         for inv in self.invariants:
-            opt.add(self._evaluer_z3(inv.expression_z3))
+            opt.add(self._eval_z3(inv.z3_expression))
 
-        clean_obj = self._python_vers_z3_str(objectif_z3)
-        obj_expr = eval(clean_obj, {"__builtins__": None}, self.vars_avant)
-        if maximiser:
+        clean_obj = self._python_to_z3_str(z3_objective)
+        obj_expr = eval(clean_obj, {"__builtins__": None}, self.vars_before)
+        if maximize:
             opt.maximize(obj_expr)
         else:
             opt.minimize(obj_expr)
 
         if opt.check() == z3.sat:
             mod = opt.model()
-            return {"statut": "OPTIMAL", "parametres": {d.name(): str(mod[d]) for d in mod.decls()}}
-        return {"statut": "INFAISABLE"}
+            return {"status": "OPTIMAL", "parameters": {d.name(): str(mod[d]) for d in mod.decls()}}
+        return {"status": "INFEASIBLE"}
 
-    def generer_mermaid(self) -> str:
+    def generate_mermaid(self) -> str:
         if not self.patchwork:
-            return "flowchart LR\n    Vide[Patchwork vide]"
-        lignes = ["flowchart LR"]
+            return "flowchart LR\n    Empty[Empty patchwork]"
+        lines = ["flowchart LR"]
         for m in self.patchwork.values():
             cond = m.pre_condition[:60].replace('"', "'")
-            fleche = f'==>"{m.id} [EXC]: {cond}"' if m.statut == StatutRegle.EXCEPTION else f'-->"{m.id}: {cond}"'
-            lignes.append(f"    {m.source_obj} {fleche} {m.target_obj}")
-        return "\n".join(lignes)
+            arrow = f'==>"{m.id} [EXC]: {cond}"' if m.status == RuleStatus.EXCEPTION else f'-->"{m.id}: {cond}"'
+            lines.append(f"    {m.source_obj} {arrow} {m.target_obj}")
+        return "\n".join(lines)
 
-    def exporter_json(self, chemin_json: str) -> str:
-        donnees = {
-            "variables_types": self.types_vars,
-            "contraintes_domaine": self.contraintes_domaine,
+    def export_json(self, json_path: str) -> str:
+        data = {
+            "variable_types": self.var_types,
+            "domain_constraints": self.domain_constraints,
             "patchwork_n0": [m.model_dump() for m in self.patchwork.values()],
             "invariants": [i.model_dump() for i in self.invariants],
-            "produits_fibres": [pf.model_dump() for pf in self.produits_fibres],
+            "pullbacks": [pb.model_dump() for pb in self.pullbacks],
         }
-        with open(chemin_json, "w", encoding="utf-8") as f:
-            json.dump(donnees, f, indent=2, ensure_ascii=False)
-        return f"Atlas Lair v3 exporté dans '{chemin_json}'."
+        with open(json_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        return f"Lair v3 atlas exported to '{json_path}'."

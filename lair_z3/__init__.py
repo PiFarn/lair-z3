@@ -1,23 +1,23 @@
 from .engine import (
-    MoteurLair,
-    MorphismeLair,
-    InvariantConservation,
-    ProduitFibre,
-    DiagrammeCommutatif,
-    CoconeUniversel,
-    MetaRegleRecursive,
-    StatutRegle,
+    LairEngine,
+    LairMorphism,
+    ConservationInvariant,
+    Pullback,
+    CommutativeDiagram,
+    UniversalCocone,
+    RecursiveMetaRule,
+    RuleStatus,
 )
-from .decorators import prouve_par_lair
+from .decorators import verified_by_lair
 
 __all__ = [
-    "MoteurLair",
-    "MorphismeLair",
-    "InvariantConservation",
-    "ProduitFibre",
-    "DiagrammeCommutatif",
-    "CoconeUniversel",
-    "MetaRegleRecursive",
-    "StatutRegle",
-    "prouve_par_lair",
+    "LairEngine",
+    "LairMorphism",
+    "ConservationInvariant",
+    "Pullback",
+    "CommutativeDiagram",
+    "UniversalCocone",
+    "RecursiveMetaRule",
+    "RuleStatus",
+    "verified_by_lair",
 ]

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "lair-z3"
 version = "0.3.0"
-description = "Moteur formel d'esquisses, trames récursives, produits fibrés et patchworks de Christian Lair propulsé par Z3"
+description = "Categorical formal verification, recursive frames, pullbacks, and patchwork composition engine for Python inspired by Christian Lair and powered by Z3"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [

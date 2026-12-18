@@ -1,40 +1,39 @@
 import inspect
 from functools import wraps
 from typing import Callable, List, Optional
-from .engine import MoteurLair, InvariantConservation, CoconeUniversel
+from .engine import LairEngine, ConservationInvariant, UniversalCocone
 
-def prouve_par_lair(
-    invariants: Optional[List[InvariantConservation]] = None,
-    exiger_exhaustivite: bool = False,
-    bloquer_si_conflit: bool = True,
+def verified_by_lair(
+    invariants: Optional[List[ConservationInvariant]] = None,
+    require_exhaustiveness: bool = False,
+    fail_on_conflict: bool = True,
 ):
     """
-    Décorateur de vérification formelle au chargement du module :
-    Extrait l'AST de la fonction décorée et prouve via Z3 l'absence de branches mortes,
-    de conflits et le respect des invariants.
+    Formal verification decorator executed at module import time:
+    Extracts the decorated function's AST and proves via Z3 the absence of dead branches,
+    conflicts, and invariant violations.
     """
     def decorator(func: Callable) -> Callable:
         src = inspect.getsource(func)
-        # Réindente proprement si c'est une méthode de classe
         lines = src.splitlines()
         indent = len(lines[0]) - len(lines[0].lstrip())
         clean_src = "\n".join(line[indent:] for line in lines if not line.strip().startswith("@"))
 
-        m = MoteurLair()
-        esquisses = m.extraire_esquisses_ast(clean_src, func.__name__, source_obj=func.__name__)
+        engine = LairEngine()
+        sketches = engine.extract_ast_sketches(clean_src, func.__name__, source_obj=func.__name__)
         cocones = []
-        if exiger_exhaustivite and esquisses:
-            cocones.append(CoconeUniversel(
+        if require_exhaustiveness and sketches:
+            cocones.append(UniversalCocone(
                 id=f"COCONE_{func.__name__}",
-                objet_source=func.__name__,
-                branches_ids=[e.id for e in esquisses],
-                exiger_exhaustivite=True,
+                source_obj=func.__name__,
+                branch_ids=[s.id for s in sketches],
+                require_exhaustiveness=True,
             ))
 
-        verdict = m.auditer_patchwork(esquisses, invariants=invariants, cocones=cocones)
+        verdict = engine.audit_patchwork(sketches, invariants=invariants, cocones=cocones)
         func.__lair_verdict__ = verdict
-        if bloquer_si_conflit and verdict["statut"] == "CONFLIT":
-            raise AssertionError(f"Échec de preuve formelle Lair+Z3 sur '{func.__name__}' : {verdict['details']}")
+        if fail_on_conflict and verdict["status"] == "CONFLICT":
+            raise AssertionError(f"Lair+Z3 formal proof failed for '{func.__name__}': {verdict['details']}")
 
         @wraps(func)
         def wrapper(*args, **kwargs):

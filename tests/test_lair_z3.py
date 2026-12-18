@@ -1,69 +1,67 @@
 import unittest
 from lair_z3 import (
-    MoteurLair,
-    MorphismeLair,
-    InvariantConservation,
-    ProduitFibre,
-    CoconeUniversel,
-    DiagrammeCommutatif,
-    prouve_par_lair,
+    LairEngine,
+    LairMorphism,
+    ConservationInvariant,
+    Pullback,
+    verified_by_lair,
 )
 
 class TestLairZ3Suite(unittest.TestCase):
-    def test_extraction_ast_et_temoins(self):
+    def test_ast_extraction_and_witnesses(self):
         code = """
-def evaluer_risque(capital: float, exposition: float, montant: float) -> str:
-    if capital <= 0:
-        return "BLOQUER"
-    if (exposition + montant) > capital * 0.20:
-        return "BLOQUER"
-    return "AUTORISER"
+def evaluate_risk(equity: float, exposure: float, amount: float) -> str:
+    if equity <= 0:
+        return "BLOCK"
+    if (exposure + amount) > equity * 0.20:
+        return "BLOCK"
+    return "ALLOW"
 """
-        m = MoteurLair()
-        esquisses = m.extraire_esquisses_ast(code, "evaluer_risque")
-        self.assertEqual(len(esquisses), 3)
-        verdict = m.auditer_patchwork(esquisses)
-        self.assertEqual(verdict["statut"], "VALIDE")
-        self.assertEqual(len(verdict["temoins_z3"]), 3)
+        engine = LairEngine()
+        sketches = engine.extract_ast_sketches(code, "evaluate_risk")
+        self.assertEqual(len(sketches), 3)
+        verdict = engine.audit_patchwork(sketches)
+        self.assertEqual(verdict["status"], "VALID")
+        self.assertEqual(len(verdict["z3_witnesses"]), 3)
 
-    def test_produit_fibre_et_induction(self):
-        m = MoteurLair()
-        m.initialiser_domaine({
-            "solde": "Real",
-            "ordre": "Real",
+    def test_pullback_and_induction(self):
+        engine = LairEngine()
+        engine.init_domain({
+            "balance": "Real",
+            "order_amount": "Real",
             "sync_ok": "Bool",
         })
-        pf = ProduitFibre(
+        pb = Pullback(
             id="PB_SYNC",
-            trame_gauche="SourceA",
-            trame_droite="SourceB",
-            condition_synchronisation="sync_ok == True",
-            action_si_rupture="BLOQUER_SYNCHRO",
+            left_frame="SourceA",
+            right_frame="SourceB",
+            sync_condition="sync_ok == True",
+            on_rupture_action="BLOCK_SYNC",
         )
-        inv = InvariantConservation(
-            id="INV_SOLDE",
-            description="Solde >= 0",
-            expression_z3="solde >= 0",
+        inv = ConservationInvariant(
+            id="INV_BALANCE",
+            description="Balance >= 0",
+            z3_expression="balance >= 0",
         )
-        regle = MorphismeLair(
+        rule = LairMorphism(
             id="R_EXEC",
             source_obj="Signal",
-            target_obj="EXECUTER",
-            pre_condition="sync_ok == True and ordre > 0 and ordre <= solde",
-            post_condition="solde_next == solde - ordre",
+            target_obj="EXECUTE",
+            pre_condition="sync_ok == True and order_amount > 0 and order_amount <= balance",
+            post_condition="balance_next == balance - order_amount",
         )
-        verdict = m.auditer_patchwork([regle], invariants=[inv], produits_fibres=[pf])
-        self.assertEqual(verdict["statut"], "VALIDE")
+        verdict = engine.audit_patchwork([rule], invariants=[inv], pullbacks=[pb])
+        self.assertEqual(verdict["status"], "VALID")
 
-    def test_decorateur_prouve_par_lair(self):
-        @prouve_par_lair(exiger_exhaustivite=True)
-        def decision_binaire(x: float) -> str:
+    def test_verified_by_lair_decorator(self):
+        @verified_by_lair(require_exhaustiveness=True)
+        def binary_decision(x: float) -> str:
             if x > 0:
-                return "POSITIF"
-            return "NEGATIF_OU_NUL"
+                return "POSITIVE"
+            return "NON_POSITIVE"
 
-        self.assertEqual(decision_binaire(5.0), "POSITIF")
-        self.assertEqual(decision_binaire.__lair_verdict__["statut"], "VALIDE")
+        self.assertEqual(binary_decision(5.0), "POSITIVE")
+        self.assertEqual(binary_decision.__lair_verdict__["status"], "VALID")
 
 if __name__ == "__main__":
     unittest.main()
