@@ -505,30 +505,36 @@ class LairEngine:
                 active_rules.append(m)
             base_solver.pop()
 
+        from collections import defaultdict
+        rules_by_source: Dict[str, List[LairMorphism]] = defaultdict(list)
+        for m in active_rules:
+            rules_by_source[m.source_obj].append(m)
+
         healthy_rules: List[LairMorphism] = []
         quarantined_set = set()
-        for i, m1 in enumerate(active_rules):
-            has_conflict = False
-            base_solver.push()
-            base_solver.add(z3_pre_cache[m1.id])
-            for m2 in active_rules[i + 1:]:
-                if m1.source_obj != m2.source_obj or m1.target_obj == m2.target_obj:
-                    continue
-                if m1.overrides_id == m2.id or m2.overrides_id == m1.id:
-                    continue
+        for src_group in rules_by_source.values():
+            for i, m1 in enumerate(src_group):
+                has_conflict = False
                 base_solver.push()
-                base_solver.add(z3_pre_cache[m2.id])
-                if base_solver.check() == z3.sat:
-                    mod = base_solver.model()
-                    ex = {d.name(): str(mod[d]) for d in mod.decls()}
-                    conflicts.append(f"COLIMIT CONFLICT '{m1.id}' vs '{m2.id}' on {ex}.")
-                    has_conflict = True
-                    if belnap_mode and not m1.is_critical and not m2.is_critical:
-                        quarantined_set.update([m1.id, m2.id])
+                base_solver.add(z3_pre_cache[m1.id])
+                for m2 in src_group[i + 1:]:
+                    if m1.target_obj == m2.target_obj:
+                        continue
+                    if m1.overrides_id == m2.id or m2.overrides_id == m1.id:
+                        continue
+                    base_solver.push()
+                    base_solver.add(z3_pre_cache[m2.id])
+                    if base_solver.check() == z3.sat:
+                        mod = base_solver.model()
+                        ex = {d.name(): str(mod[d]) for d in mod.decls()}
+                        conflicts.append(f"COLIMIT CONFLICT '{m1.id}' vs '{m2.id}' on {ex}.")
+                        has_conflict = True
+                        if belnap_mode and not m1.is_critical and not m2.is_critical:
+                            quarantined_set.update([m1.id, m2.id])
+                    base_solver.pop()
                 base_solver.pop()
-            base_solver.pop()
-            if not has_conflict and m1.id not in quarantined_set:
-                healthy_rules.append(m1)
+                if not has_conflict and m1.id not in quarantined_set:
+                    healthy_rules.append(m1)
 
         for pb in self.pullbacks:
             not_sync = z3.Not(self._eval_z3(pb.sync_condition))
