@@ -299,10 +299,11 @@ class LairEngine:
                     if_exits = walk_brace_stmts(if_body, cur_conds + [f"({cond_py})"])
                     exit_paths.extend(if_exits)
                     idx = after_if
-                    for e_conds in if_exits:
-                        if len(e_conds) > len(cur_conds):
-                            guard = " and ".join(e_conds[len(cur_conds):])
-                            cur_conds.append(f"Not({guard})")
+                    base_len = len(cur_conds)
+                    guards = [" and ".join(e[base_len:]) for e in if_exits if len(e) > base_len]
+                    if guards:
+                        combined = f"Or({", ".join(guards)})" if len(guards) > 1 else guards[0]
+                        cur_conds.append(f"Not({combined})")
                 elif re.match(r'return\b', block_txt[idx:]):
                     semi = block_txt.find(';', idx)
                     raw_ret = block_txt[idx + 6:semi if semi != -1 else n].strip()
@@ -464,10 +465,11 @@ class LairEngine:
                     else_exits = walk_block(st.orelse, cur_conds + [f"Not({test_str})"], cur_env) if st.orelse else []
                     exit_paths.extend(if_exits)
                     exit_paths.extend(else_exits)
-                    for e_conds in if_exits + else_exits:
-                        if len(e_conds) > len(cur_conds):
-                            exit_guard = " and ".join(e_conds[len(cur_conds):])
-                            cur_conds.append(f"Not({exit_guard})")
+                    base_len = len(cur_conds)
+                    guards = [" and ".join(e[base_len:]) for e in (if_exits + else_exits) if len(e) > base_len]
+                    if guards:
+                        combined = f"Or({", ".join(guards)})" if len(guards) > 1 else guards[0]
+                        cur_conds.append(f"Not({combined})")
                 elif isinstance(st, ast.Return) and st.value is not None:
                     ret_str = ast.unparse(st.value).replace("'", "").replace('"', "")
                     branches.append((list(cur_conds), ret_str))
