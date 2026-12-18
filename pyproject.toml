@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lair-z3"
+version = "0.3.0"
+description = "Moteur formel d'esquisses, trames récursives, produits fibrés et patchworks de Christian Lair propulsé par Z3"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "z3-solver>=4.12.0",
+    "pydantic>=2.0.0",
+    "rich>=13.0.0",
+]
+
+[project.scripts]
+lair-z3 = "lair_z3.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["lair_z3*"]
