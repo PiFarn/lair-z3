@@ -1,4 +1,5 @@
 import ast
+from functools import lru_cache
 import json
 import os
 import re
@@ -6,6 +7,42 @@ from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 import z3
 from pydantic import BaseModel, Field
+
+@lru_cache(maxsize=1024)
+def _cached_py_to_z3_str(expr_str: str) -> str:
+    expr_str = expr_str.strip()
+    if not expr_str or expr_str == "True":
+        return "True"
+    expr_str = re.sub(r'(?<=[a-zA-Z0-9_])\.(?=[a-zA-Z_])', '_', expr_str)
+    try:
+        tree = ast.parse(expr_str, mode="eval")
+
+        class PyToZ3(ast.NodeTransformer):
+            def visit_BoolOp(self, node):
+                self.generic_visit(node)
+                fn = "And" if isinstance(node.op, ast.And) else "Or"
+                return ast.Call(func=ast.Name(id=fn, ctx=ast.Load()), args=node.values, keywords=[])
+
+            def visit_UnaryOp(self, node):
+                self.generic_visit(node)
+                if isinstance(node.op, ast.Not):
+                    return ast.Call(func=ast.Name(id="Not", ctx=ast.Load()), args=[node.operand], keywords=[])
+                return node
+
+            def visit_Compare(self, node):
+                self.generic_visit(node)
+                if len(node.ops) > 1:
+                    comps = []
+                    left = node.left
+                    for op, right in zip(node.ops, node.comparators):
+                        comps.append(ast.Compare(left=left, ops=[op], comparators=[right]))
+                        left = right
+                    return ast.Call(func=ast.Name(id="And", ctx=ast.Load()), args=comps, keywords=[])
+                return node
+
+        return ast.unparse(ast.fix_missing_locations(PyToZ3().visit(tree)))
+    except Exception:
+        return expr_str
 
 class RuleStatus(str, Enum):
     HARD_AXIOM = "HARD_AXIOM"
@@ -111,6 +148,9 @@ class LairEngine:
                 self.domain_constraints.append(f"{name} >= 0")
 
     def _python_to_z3_str(self, expr_str: str) -> str:
+        return _cached_py_to_z3_str(expr_str)
+
+    def _unused_py_to_z3_str(self, expr_str: str) -> str:
         expr_str = expr_str.strip()
         if not expr_str or expr_str == "True":
             return "True"
@@ -495,7 +535,23 @@ class LairEngine:
         for c in self.domain_constraints:
             base_solver.add(self._eval_z3(c))
 
+        def _extract_model_dict(mod: z3.ModelRef) -> Dict[str, Any]:
+            w_dict: Dict[str, Any] = {}
+            for d in mod.decls():
+                val_s = str(mod[d])
+                if "/" in val_s and self.var_types.get(d.name()) == "Real":
+                    num, den = val_s.split("/")
+                    w_dict[d.name()] = float(num) / float(den)
+                elif val_s in ("True", "False"):
+                    w_dict[d.name()] = (val_s == "True")
+                elif val_s.lstrip("-").isdigit():
+                    w_dict[d.name()] = int(val_s)
+                else:
+                    w_dict[d.name()] = val_s
+            return w_dict
+
         active_rules: List[LairMorphism] = []
+        initial_witnesses: Dict[str, Dict[str, Any]] = {}
         for m in rules:
             base_solver.push()
             base_solver.add(z3_pre_cache[m.id])
@@ -503,6 +559,7 @@ class LairEngine:
                 dead_branches.append(f"DEAD BRANCH: '{m.id}' (-> {m.target_obj}) is unsatisfiable.")
             else:
                 active_rules.append(m)
+                initial_witnesses[m.id] = _extract_model_dict(base_solver.model())
             base_solver.pop()
 
         from collections import defaultdict
@@ -517,7 +574,8 @@ class LairEngine:
                 has_conflict = False
                 base_solver.push()
                 base_solver.add(z3_pre_cache[m1.id])
-                for m2 in src_group[i + 1:]:
+                for j in range(i + 1, len(src_group)):
+                    m2 = src_group[j]
                     if m1.target_obj == m2.target_obj:
                         continue
                     if m1.overrides_id == m2.id or m2.overrides_id == m1.id:
@@ -601,26 +659,8 @@ class LairEngine:
                         conflicts.append(f"NON-COMMUTATIVE DIAGRAM '{dg.id}' ({target_l} != {target_r}) on {ex}.")
                     base_solver.pop()
 
-        witnesses = {}
-        for m in (healthy_rules if belnap_mode else active_rules):
-            base_solver.push()
-            base_solver.add(z3_pre_cache[m.id])
-            if base_solver.check() == z3.sat:
-                mod = base_solver.model()
-                w_dict = {}
-                for d in mod.decls():
-                    val_s = str(mod[d])
-                    if "/" in val_s and self.var_types.get(d.name()) == "Real":
-                        num, den = val_s.split("/")
-                        w_dict[d.name()] = float(num) / float(den)
-                    elif val_s in ("True", "False"):
-                        w_dict[d.name()] = (val_s == "True")
-                    elif val_s.lstrip("-").isdigit():
-                        w_dict[d.name()] = int(val_s)
-                    else:
-                        w_dict[d.name()] = val_s
-                witnesses[m.id] = w_dict
-            base_solver.pop()
+        target_witness_rules = healthy_rules if belnap_mode else active_rules
+        witnesses = {m.id: initial_witnesses[m.id] for m in target_witness_rules if m.id in initial_witnesses}
 
         all_alerts = conflicts + dead_branches
         if all_alerts and not belnap_mode:
