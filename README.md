@@ -161,7 +161,7 @@ lair-z3/
 ├── README.md               # Theoretical background (Lair vs. Topos) & user guide
 ├── lair_z3/
 │   ├── __init__.py         # Public API exports
-│   ├── __main__.py        # CLI entrypoint (audit, graph, export, testgen, merge)
+│   ├── __main__.py         # CLI entrypoint (audit, graph, export, testgen, merge)
 │   ├── engine.py           # Categorical Lair engine, AST symbolic execution & Z3 solver
 │   └── decorators.py       # @verified_by_lair decorator
 └── tests/
