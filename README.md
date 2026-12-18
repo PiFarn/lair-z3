@@ -37,7 +37,7 @@ De nombreuses architectures neuro-symboliques contemporaines s'appuient sur la *
 ## 3. Installation
 
 ```bash
-git clone https://github.com<votre-compte>/lair-z3.git
+git clone https://github.comPiFarn/lair-z3.git
 cd lair-z3
 python -m venv .venv
 source .venv/bin/activate
