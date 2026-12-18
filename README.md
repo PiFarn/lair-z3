@@ -17,7 +17,8 @@ Online LLMs write code fast, but they reason probabilistically. On real business
 1. **No local GPU needed:** Runs on any CPU in `< 50 ms` (`pip install -e .`).
 2. **Automatic AST extraction:** Point `lair-z3` at any Python function—no manual math translation required.
 3. **Exact counterexamples:** Instead of vague warnings, Z3 gives you the exact input values that break your rules (e.g., `{'cart_total': 501, 'is_vip': True}`).
-4. **Auto-generated unit tests:** Synthesizes `unittest` test cases guaranteed to hit every reachable branch.
+4. **Auto-generated unit tests:** Synthesizes `unittest` test cases guaranteed to hit every reachable branch—supporting both standalone functions and class methods (e.g., `RiskGuard.decide_order`).
+5. **Rich Python AST coverage:** Automatically infers Z3 sorts (`String`, `Bool`, `Int`, `Real`) from Python type annotations and symbolically translates ternary expressions (`a if cond else b`), `abs()`, `min()`, `max()`, and string equality.
 
 ---
 
@@ -25,8 +26,7 @@ Online LLMs write code fast, but they reason probabilistically. On real business
 
 ### 1. Install
 ```bash
-git clone https://github.com
-cd lair-z3
+git clone https://github.com lair-z3
 python -m venv .venv
 source .venv/bin/activate
 pip install -e .
