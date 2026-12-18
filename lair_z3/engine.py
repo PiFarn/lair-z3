@@ -458,125 +458,163 @@ class LairEngine:
         cocones: Optional[List[UniversalCocone]] = None,
         meta_rules: Optional[List[RecursiveMetaRule]] = None,
         belnap_mode: bool = False,
+        reset: bool = True,
     ) -> Dict[str, Any]:
+        if reset:
+            self.patchwork = {}
+            self.invariants = []
+            self.pullbacks = []
+            self.diagrams = []
+            self.cocones = []
+            self.meta_rules = []
+
         for f in (fragments or []):
             self.patchwork[f.id] = f
-        for inv in (invariants or []):
-            self.invariants.append(inv)
-        for pb in (pullbacks or []):
-            self.pullbacks.append(pb)
-        for dg in (diagrams or []):
-            self.diagrams.append(dg)
-        for cc in (cocones or []):
-            self.cocones.append(cc)
-        for mr in (meta_rules or []):
-            self.meta_rules.append(mr)
+        if invariants:
+            existing_inv = {i.id for i in self.invariants}
+            self.invariants.extend(i for i in invariants if i.id not in existing_inv)
+        if pullbacks:
+            existing_pb = {p.id for p in self.pullbacks}
+            self.pullbacks.extend(p for p in pullbacks if p.id not in existing_pb)
+        if diagrams:
+            existing_dg = {d.id for d in self.diagrams}
+            self.diagrams.extend(d for d in diagrams if d.id not in existing_dg)
+        if cocones:
+            existing_cc = {c.id for c in self.cocones}
+            self.cocones.extend(c for c in cocones if c.id not in existing_cc)
+        if meta_rules:
+            existing_mr = {m.id for m in self.meta_rules}
+            self.meta_rules.extend(m for m in meta_rules if m.id not in existing_mr)
 
         conflicts: List[str] = []
         dead_branches: List[str] = []
         rules = list(self.patchwork.values())
-        dom_exprs = [self._eval_z3(c) for c in self.domain_constraints]
 
+        z3_pre_cache: Dict[str, z3.BoolRef] = {m.id: self._eval_z3(m.pre_condition) for m in rules}
+        base_solver = z3.Solver()
+        for c in self.domain_constraints:
+            base_solver.add(self._eval_z3(c))
+
+        active_rules: List[LairMorphism] = []
         for m in rules:
-            s_dead = z3.Solver()
-            s_dead.add(*dom_exprs)
-            s_dead.add(self._eval_z3(m.pre_condition))
-            if s_dead.check() == z3.unsat:
+            base_solver.push()
+            base_solver.add(z3_pre_cache[m.id])
+            if base_solver.check() == z3.unsat:
                 dead_branches.append(f"DEAD BRANCH: '{m.id}' (-> {m.target_obj}) is unsatisfiable.")
+            else:
+                active_rules.append(m)
+            base_solver.pop()
 
         healthy_rules: List[LairMorphism] = []
-        quarantined_rules: List[str] = []
-        for i, m1 in enumerate(rules):
+        quarantined_set = set()
+        for i, m1 in enumerate(active_rules):
             has_conflict = False
-            for m2 in rules[i + 1:]:
+            base_solver.push()
+            base_solver.add(z3_pre_cache[m1.id])
+            for m2 in active_rules[i + 1:]:
                 if m1.source_obj != m2.source_obj or m1.target_obj == m2.target_obj:
                     continue
                 if m1.overrides_id == m2.id or m2.overrides_id == m1.id:
                     continue
-                solver = z3.Solver()
-                solver.add(*dom_exprs)
-                solver.add(z3.And(self._eval_z3(m1.pre_condition), self._eval_z3(m2.pre_condition)))
-                if solver.check() == z3.sat:
-                    mod = solver.model()
+                base_solver.push()
+                base_solver.add(z3_pre_cache[m2.id])
+                if base_solver.check() == z3.sat:
+                    mod = base_solver.model()
                     ex = {d.name(): str(mod[d]) for d in mod.decls()}
                     conflicts.append(f"COLIMIT CONFLICT '{m1.id}' vs '{m2.id}' on {ex}.")
                     has_conflict = True
                     if belnap_mode and not m1.is_critical and not m2.is_critical:
-                        quarantined_rules.extend([m1.id, m2.id])
-            if not has_conflict and m1.id not in quarantined_rules:
+                        quarantined_set.update([m1.id, m2.id])
+                base_solver.pop()
+            base_solver.pop()
+            if not has_conflict and m1.id not in quarantined_set:
                 healthy_rules.append(m1)
 
         for pb in self.pullbacks:
-            sync_cond = self._eval_z3(pb.sync_condition)
-            for m in rules:
+            not_sync = z3.Not(self._eval_z3(pb.sync_condition))
+            base_solver.push()
+            base_solver.add(not_sync)
+            for m in active_rules:
                 if m.target_obj != pb.on_rupture_action and m.source_obj in (pb.left_frame, pb.right_frame, "Signal"):
-                    solver = z3.Solver()
-                    solver.add(*dom_exprs)
-                    solver.add(self._eval_z3(m.pre_condition))
-                    solver.add(z3.Not(sync_cond))
-                    if solver.check() == z3.sat:
-                        mod = solver.model()
+                    base_solver.push()
+                    base_solver.add(z3_pre_cache[m.id])
+                    if base_solver.check() == z3.sat:
+                        mod = base_solver.model()
                         ex = {d.name(): str(mod[d]) for d in mod.decls()}
                         conflicts.append(f"PULLBACK RUPTURE '{pb.id}' triggered by '{m.id}' on {ex}.")
+                    base_solver.pop()
+            base_solver.pop()
 
         for inv in self.invariants:
             inv_before = self._eval_z3(inv.z3_expression)
             expr_after_str = inv.z3_expression
             for name in sorted(self.vars_before.keys(), key=len, reverse=True):
                 expr_after_str = re.sub(rf"\b{re.escape(name)}\b", f"{name}_next", expr_after_str)
-            inv_after = self._eval_z3(expr_after_str)
+            not_inv_after = z3.Not(self._eval_z3(expr_after_str))
 
-            for m in rules:
+            for m in active_rules:
                 if m.post_condition.strip() == "True":
                     continue
-                solver = z3.Solver()
-                solver.add(*dom_exprs)
+                base_solver.push()
                 for name in self.vars_before:
                     if f"{name}_next" not in m.post_condition:
-                        solver.add(self.vars_after[f"{name}_next"] == self.vars_before[name])
-                solver.add(inv_before)
-                solver.add(self._eval_z3(m.pre_condition))
-                solver.add(self._eval_z3(m.post_condition))
-                solver.add(z3.Not(inv_after))
-                if solver.check() == z3.sat:
-                    mod = solver.model()
+                        base_solver.add(self.vars_after[f"{name}_next"] == self.vars_before[name])
+                base_solver.add(inv_before)
+                base_solver.add(z3_pre_cache[m.id])
+                base_solver.add(self._eval_z3(m.post_condition))
+                base_solver.add(not_inv_after)
+                if base_solver.check() == z3.sat:
+                    mod = base_solver.model()
                     ex = {d.name(): str(mod[d]) for d in mod.decls()}
                     conflicts.append(f"INDUCTIVE INVARIANT VIOLATION '{inv.id}' on '{m.id}': {ex}.")
-
+                base_solver.pop()
         for cc in self.cocones:
             if cc.require_exhaustiveness:
-                conds_cc = [self._eval_z3(self.patchwork[bid].pre_condition) for bid in cc.branch_ids if bid in self.patchwork]
+                conds_cc = [z3_pre_cache[bid] for bid in cc.branch_ids if bid in z3_pre_cache]
                 if conds_cc:
-                    s_exh = z3.Solver()
-                    s_exh.add(*dom_exprs)
-                    s_exh.add(z3.Not(z3.Or(*conds_cc)))
-                    if s_exh.check() == z3.sat:
-                        mod = s_exh.model()
+                    base_solver.push()
+                    base_solver.add(z3.Not(z3.Or(*conds_cc)))
+                    if base_solver.check() == z3.sat:
+                        mod = base_solver.model()
                         ex = {d.name(): str(mod[d]) for d in mod.decls()}
                         conflicts.append(f"NON-EXHAUSTIVE COCONE '{cc.id}' on '{cc.source_obj}': uncovered case {ex}.")
+                    base_solver.pop()
 
         for dg in self.diagrams:
-            conds_l = [self._eval_z3(self.patchwork[bid].pre_condition) for bid in dg.left_path if bid in self.patchwork]
-            conds_r = [self._eval_z3(self.patchwork[bid].pre_condition) for bid in dg.right_path if bid in self.patchwork]
+            conds_l = [z3_pre_cache[bid] for bid in dg.left_path if bid in z3_pre_cache]
+            conds_r = [z3_pre_cache[bid] for bid in dg.right_path if bid in z3_pre_cache]
             if conds_l and conds_r:
                 target_l = self.patchwork[dg.left_path[-1]].target_obj
                 target_r = self.patchwork[dg.right_path[-1]].target_obj
-                s_diag = z3.Solver()
-                s_diag.add(*dom_exprs)
-                s_diag.add(z3.And(*conds_l, *conds_r))
-                if target_l != target_r and s_diag.check() == z3.sat:
-                    mod = s_diag.model()
-                    ex = {d.name(): str(mod[d]) for d in mod.decls()}
-                    conflicts.append(f"NON-COMMUTATIVE DIAGRAM '{dg.id}' ({target_l} != {target_r}) on {ex}.")
+                if target_l != target_r:
+                    base_solver.push()
+                    base_solver.add(z3.And(*conds_l, *conds_r))
+                    if base_solver.check() == z3.sat:
+                        mod = base_solver.model()
+                        ex = {d.name(): str(mod[d]) for d in mod.decls()}
+                        conflicts.append(f"NON-COMMUTATIVE DIAGRAM '{dg.id}' ({target_l} != {target_r}) on {ex}.")
+                    base_solver.pop()
 
         witnesses = {}
-        for m in (healthy_rules if belnap_mode else rules):
-            s_wit = z3.Solver()
-            s_wit.add(*dom_exprs)
-            s_wit.add(self._eval_z3(m.pre_condition))
-            if s_wit.check() == z3.sat:
-                mod = s_wit.model()
-                witnesses[m.id] = {d.name(): str(mod[d]) for d in mod.decls()}
+        for m in (healthy_rules if belnap_mode else active_rules):
+            base_solver.push()
+            base_solver.add(z3_pre_cache[m.id])
+            if base_solver.check() == z3.sat:
+                mod = base_solver.model()
+                w_dict = {}
+                for d in mod.decls():
+                    val_s = str(mod[d])
+                    if "/" in val_s and self.var_types.get(d.name()) == "Real":
+                        num, den = val_s.split("/")
+                        w_dict[d.name()] = float(num) / float(den)
+                    elif val_s in ("True", "False"):
+                        w_dict[d.name()] = (val_s == "True")
+                    elif val_s.lstrip("-").isdigit():
+                        w_dict[d.name()] = int(val_s)
+                    else:
+                        w_dict[d.name()] = val_s
+                witnesses[m.id] = w_dict
+            base_solver.pop()
 
         all_alerts = conflicts + dead_branches
         if all_alerts and not belnap_mode:
@@ -589,24 +627,41 @@ class LairEngine:
 
         return {
             "status": "PARTIAL_VALID_BELNAP" if (all_alerts and belnap_mode) else "VALID",
-            "belnap_quarantine": sorted(list(set(quarantined_rules))),
+            "belnap_quarantine": sorted(list(quarantined_set)),
             "alerts": all_alerts,
             "z3_witnesses": witnesses,
             "mermaid_graph": self.generate_mermaid(),
         }
 
-    def generate_test_suite(self, module_name: str, func_name: str, witnesses: Dict[str, Dict[str, str]]) -> str:
+    def generate_test_suite(
+        self,
+        module_path: str,
+        func_name: str,
+        witnesses: Dict[str, Dict[str, Any]],
+    ) -> str:
+        abs_path = os.path.abspath(module_path)
         lines = [
+            "import importlib.util",
+            "import inspect",
             "import unittest",
-            f"# Auto-generated by lair-z3 for {module_name}::{func_name}",
+            "",
+            f"# Executable test suite auto-generated by lair-z3 for {module_path}::{func_name}",
+            f"_spec = importlib.util.spec_from_file_location('audited_mod', r'{abs_path}')",
+            "_mod = importlib.util.module_from_spec(_spec)",
+            "_spec.loader.exec_module(_mod)",
+            f"_target_fn = getattr(_mod, '{func_name}')",
+            "_sig_params = list(inspect.signature(_target_fn).parameters.keys())",
             "",
             f"class TestLair_{func_name}(unittest.TestCase):",
         ]
         for rule_id, vals in witnesses.items():
+            morphism = self.patchwork.get(rule_id)
+            expected = morphism.target_obj if morphism else ""
             lines.append(f"    def test_branch_{rule_id}(self):")
-            lines.append(f"        # Z3 synthesized witness: {vals}")
-            lines.append(f"        params = {vals}")
-            lines.append("        self.assertIsNotNone(params)")
+            lines.append(f"        witness = {repr(vals)}")
+            lines.append("        kwargs = {k: witness.get(k, 0) for k in _sig_params}")
+            lines.append("        result = _target_fn(**kwargs)")
+            lines.append(f"        self.assertEqual(str(result), {repr(expected)})")
         return "\n".join(lines)
 
     def optimize_parameters(self, z3_objective: str, maximize: bool = True) -> Dict[str, Any]:

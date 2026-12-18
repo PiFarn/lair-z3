@@ -87,3 +87,23 @@ class TestPolyglotLair(unittest.TestCase):
 
         ts_code = engine.compile_to_language(lang="typescript", func_name="checkGuardTs")
         self.assertIn("export function checkGuardTs", ts_code)
+
+    def test_executable_testgen_and_isolation(self):
+        engine = LairEngine()
+        with open("examples/demo_payment_guard.py", encoding="utf-8") as f:
+            src = f.read()
+        sketches = engine.extract_sketches(src, "approve_checkout", lang="py")
+
+        v1 = engine.audit_patchwork(sketches)
+        self.assertEqual(v1["status"], "CONFLICT")
+        v2 = engine.audit_patchwork(sketches[:1])
+        self.assertEqual(len(v2["z3_witnesses"]), 1)
+
+        suite_code = engine.generate_test_suite("examples/demo_payment_guard.py", "approve_checkout", {
+            "approve_checkout_R1": {"account_frozen": True, "cart_total": 50.0, "is_vip": False, "is_promo": False}
+        })
+        ns = {}
+        exec(suite_code, ns)
+        import unittest as _ut
+        res = _ut.TextTestRunner(verbosity=0).run(_ut.defaultTestLoader.loadTestsFromTestCase(ns["TestLair_approve_checkout"]))
+        self.assertTrue(res.wasSuccessful())

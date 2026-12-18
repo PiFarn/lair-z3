@@ -16,16 +16,20 @@ def main():
             "  lair-z3 audit <file.(py|rs|cpp|c|ts|js|go|java)> [function]\n"
             "  lair-z3 graph <file.(py|rs|cpp|c|ts|js|go|java)> [function]\n"
             "  lair-z3 export <file.(py|rs|cpp|c|ts|js|go|java)> [function]\n"
-            "  lair-z3 testgen <file.(py|rs|cpp|c|ts|js|go|java)> [function]\n"
+            "  lair-z3 testgen <file.py> [function]\n"
             "  lair-z3 merge <frame1.lair.json> <frame2.lair.json> [--belnap]\n"
             "  lair-z3 compile <frame.lair.json> --lang <rust|cpp|ts|python>"
         )
         sys.exit(1)
 
     cmd = sys.argv[1].lower()
+    exit_code = 0
 
     if cmd == "compile":
         json_file = sys.argv[2]
+        if not os.path.exists(json_file):
+            console.print(f"[bold red]Error: file '{json_file}' not found.[/bold red]")
+            sys.exit(1)
         lang = "rust"
         if "--lang" in sys.argv:
             idx = sys.argv.index("--lang")
@@ -45,6 +49,10 @@ def main():
             console.print("[bold red]Usage: lair-z3 merge <frame1.json> <frame2.json> [--belnap][/bold red]")
             sys.exit(1)
         f1, f2 = sys.argv[2], sys.argv[3]
+        for fpath in (f1, f2):
+            if not os.path.exists(fpath):
+                console.print(f"[bold red]Error: file '{fpath}' not found.[/bold red]")
+                sys.exit(1)
         belnap_mode = "--belnap" in sys.argv
         engine = LairEngine()
         with open(f1, "r", encoding="utf-8") as fp:
@@ -56,6 +64,7 @@ def main():
             invariants=[ConservationInvariant(**x) for x in d1.get("invariants", [])],
             pullbacks=[Pullback(**x) for x in d1.get("pullbacks", [])],
             belnap_mode=belnap_mode,
+            reset=True,
         )
         with open(f2, "r", encoding="utf-8") as fp:
             d2 = json.load(fp)
@@ -66,12 +75,19 @@ def main():
             invariants=[ConservationInvariant(**x) for x in d2.get("invariants", [])],
             pullbacks=[Pullback(**x) for x in d2.get("pullbacks", [])],
             belnap_mode=belnap_mode,
+            reset=False,
         )
         color = "green" if verdict["status"].startswith("VALID") else "yellow"
         console.print(Panel(json.dumps(verdict, indent=2), title=f"Patchwork (Colimit): {f1} + {f2}", border_style=color))
+        if verdict["status"] == "CONFLICT":
+            sys.exit(2)
         return
 
     filepath = sys.argv[2]
+    if not os.path.exists(filepath):
+        console.print(f"[bold red]Error: file '{filepath}' not found.[/bold red]")
+        sys.exit(1)
+
     target_fn = sys.argv[3] if len(sys.argv) > 3 else None
     ext = os.path.splitext(filepath)[1].lower().lstrip(".") or "py"
 
@@ -101,6 +117,10 @@ def main():
             found.extend(re.findall(pat, src))
         functions = [fn for fn in dict.fromkeys(found) if fn not in ("if", "while", "for", "switch", "main")]
 
+    if not functions:
+        console.print(f"[bold red]Error: no branching functions found in '{filepath}'.[/bold red]")
+        sys.exit(1)
+
     for fn in functions:
         engine = LairEngine()
         try:
@@ -112,12 +132,14 @@ def main():
                 out_json = f"{fn}.lair.json"
                 console.print(engine.export_json(out_json))
             elif cmd == "testgen":
-                mod_name = os.path.splitext(os.path.basename(filepath))[0]
-                test_code = engine.generate_test_suite(mod_name, fn, verdict.get("z3_witnesses", {}))
+                if ext != "py":
+                    console.print("[bold red]Error: executable testgen currently supports Python (.py) targets.[/bold red]")
+                    sys.exit(1)
+                test_code = engine.generate_test_suite(filepath, fn, verdict.get("z3_witnesses", {}))
                 out_test = f"test_lair_{fn}.py"
                 with open(out_test, "w", encoding="utf-8") as ft:
                     ft.write(test_code)
-                console.print(f"[bold green]✅ Test suite synthesized into '{out_test}'.[/bold green]")
+                console.print(f"[bold green]✅ Executable test suite synthesized into '{out_test}'.[/bold green]")
             else:
                 color = "green" if verdict["status"] == "VALID" else "yellow"
                 console.print(Panel(
@@ -125,8 +147,14 @@ def main():
                     title=f"Lair + Z3 Polyglot Audit [{ext.upper()}]: {filepath}::{fn} ({len(sketches)} branches)",
                     border_style=color
                 ))
+                if verdict["status"] == "CONFLICT":
+                    exit_code = 2
         except Exception as e:
-            console.print(f"[dim red]Skipped {fn}: {e}[/dim red]")
+            console.print(f"[bold red]Audit failed for {filepath}::{fn} -> {type(e).__name__}: {e}[/bold red]")
+            exit_code = 1
+
+    if exit_code != 0:
+        sys.exit(exit_code)
 
 if __name__ == "__main__":
     main()
