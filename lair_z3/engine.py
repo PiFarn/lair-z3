@@ -23,6 +23,10 @@ def _cached_py_to_z3_str(expr_str: str) -> str:
                 fn = "And" if isinstance(node.op, ast.And) else "Or"
                 return ast.Call(func=ast.Name(id=fn, ctx=ast.Load()), args=node.values, keywords=[])
 
+            def visit_IfExp(self, node):
+                self.generic_visit(node)
+                return ast.Call(func=ast.Name(id="If", ctx=ast.Load()), args=[node.test, node.body, node.orelse], keywords=[])
+
             def visit_UnaryOp(self, node):
                 self.generic_visit(node)
                 if isinstance(node.op, ast.Not):
@@ -200,6 +204,7 @@ class LairEngine:
             "Or": lambda *a: z3.Or(*[_to_bool(x) for x in a]),
             "Not": lambda x: z3.Not(_to_bool(x)),
             "Implies": lambda a, b: z3.Implies(_to_bool(a), _to_bool(b)),
+            "If": lambda c, t, f: z3.If(_to_bool(c), t, f),
             "StringVal": z3.StringVal,
             "Min": lambda a, b: z3.If(a <= b, a, b),
             "Max": lambda a, b: z3.If(a >= b, a, b),
@@ -418,6 +423,8 @@ class LairEngine:
                     if isinstance(n.func, ast.Name) and n.func.id in ("min", "max") and len(n.args) == 2:
                         fn_name = "Min" if n.func.id == "min" else "Max"
                         return ast.Call(func=ast.Name(id=fn_name, ctx=ast.Load()), args=n.args, keywords=[])
+                    if isinstance(n.func, ast.Name) and n.func.id == "abs" and len(n.args) == 1:
+                        return ast.Call(func=ast.Name(id="Abs", ctx=ast.Load()), args=n.args, keywords=[])
                     flat_call = re.sub(r'[^a-zA-Z0-9_]', '_', ast.unparse(n.func))
                     return ast.Name(id=f"call_{flat_call}", ctx=ast.Load())
 
