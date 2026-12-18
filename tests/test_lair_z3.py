@@ -65,3 +65,25 @@ def evaluate_risk(equity: float, exposure: float, amount: float) -> str:
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestPolyglotLair(unittest.TestCase):
+    def test_rust_and_ts_extraction_and_compilation(self):
+        rust_src = """
+        pub fn check_guard(halted: bool, amount: f64) -> &'static str {
+            if halted {
+                return "BLOCK";
+            }
+            if amount > 100.0 && !halted {
+                return "LIMIT_EXCEEDED";
+            }
+            return "ALLOW";
+        }
+        """
+        engine = LairEngine()
+        sketches = engine.extract_sketches(rust_src, "check_guard", lang="rust")
+        self.assertEqual(len(sketches), 3)
+        verdict = engine.audit_patchwork(sketches)
+        self.assertEqual(verdict["status"], "VALID")
+
+        ts_code = engine.compile_to_language(lang="typescript", func_name="checkGuardTs")
+        self.assertIn("export function checkGuardTs", ts_code)

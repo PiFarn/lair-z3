@@ -168,6 +168,185 @@ class LairEngine:
         }
         return _to_bool(eval(clean, {"__builtins__": None}, ctx))
 
+    def extract_sketches(self, source_code: str, func_name: str, lang: str = "python", source_obj: str = "Input") -> List[LairMorphism]:
+        lang_norm = lang.lower().lstrip(".")
+        if lang_norm in ("py", "python"):
+            return self.extract_ast_sketches(source_code, func_name, source_obj=source_obj)
+        return self.extract_brace_lang_sketches(source_code, func_name, lang=lang_norm, source_obj=source_obj)
+
+    def extract_brace_lang_sketches(
+        self, source_code: str, func_name: str, lang: str = "rust", source_obj: str = "Input"
+    ) -> List[LairMorphism]:
+        clean_src = re.sub(r'//.*', '', source_code)
+        fn_match = re.search(rf'\b{re.escape(func_name)}\s*(?:<[^>]+>)?\s*\([^)]*\)[^{{]*\{{', clean_src)
+        if not fn_match:
+            raise ValueError(f"Function '{func_name}' not found in {lang} source.")
+
+        start_idx = fn_match.end() - 1
+        depth = 0
+        end_idx = start_idx
+        for i in range(start_idx, len(clean_src)):
+            if clean_src[i] == '{':
+                depth += 1
+            elif clean_src[i] == '}':
+                depth -= 1
+                if depth == 0:
+                    end_idx = i
+                    break
+        body = clean_src[start_idx + 1:end_idx]
+
+        def c_cond_to_py(cond: str) -> str:
+            s = cond.strip()
+            s = re.sub(r'(?<=[a-zA-Z0-9_])(?:\.|::|->)(?=[a-zA-Z_])', '_', s)
+            s = s.replace("&&", " and ").replace("||", " or ")
+            s = re.sub(r'!(?!=)', ' not ', s)
+            s = re.sub(r'\btrue\b', 'True', s)
+            s = re.sub(r'\bfalse\b', 'False', s)
+            s = re.sub(r'\b([a-zA-Z_][a-zA-Z0-9_]*)\.len\(\)', r'len_\1', s)
+            return re.sub(r'\s+', ' ', s).strip()
+
+        def extract_block(text: str, pos: int) -> Tuple[str, int]:
+            while pos < len(text) and text[pos].isspace():
+                pos += 1
+            if pos >= len(text) or text[pos] != '{':
+                return "", pos
+            d, st = 0, pos + 1
+            for j in range(pos, len(text)):
+                if text[j] == '{':
+                    d += 1
+                elif text[j] == '}':
+                    d -= 1
+                    if d == 0:
+                        return text[st:j], j + 1
+            return text[st:], len(text)
+
+        def read_cond(text: str, pos: int) -> Tuple[str, int]:
+            while pos < len(text) and text[pos].isspace():
+                pos += 1
+            if pos < len(text) and text[pos] == '(':
+                d, st = 0, pos + 1
+                for j in range(pos, len(text)):
+                    if text[j] == '(':
+                        d += 1
+                    elif text[j] == ')':
+                        d -= 1
+                        if d == 0:
+                            return text[st:j], j + 1
+            brace_pos = text.find('{', pos)
+            return (text[pos:brace_pos].strip(), brace_pos) if brace_pos != -1 else ("", pos)
+
+        branches: List[Tuple[List[str], str]] = []
+
+        def walk_brace_stmts(block_txt: str, acc_conds: List[str]) -> List[List[str]]:
+            cur_conds = list(acc_conds)
+            exit_paths: List[List[str]] = []
+            idx, n = 0, len(block_txt)
+            while idx < n:
+                while idx < n and (block_txt[idx].isspace() or block_txt[idx] == ';'):
+                    idx += 1
+                if idx >= n:
+                    break
+                if re.match(r'if\b', block_txt[idx:]):
+                    cond_raw, after_cond = read_cond(block_txt, idx + 2)
+                    cond_py = c_cond_to_py(cond_raw)
+                    if_body, after_if = extract_block(block_txt, after_cond)
+                    if_exits = walk_brace_stmts(if_body, cur_conds + [f"({cond_py})"])
+                    exit_paths.extend(if_exits)
+                    idx = after_if
+                    for e_conds in if_exits:
+                        if len(e_conds) > len(cur_conds):
+                            guard = " and ".join(e_conds[len(cur_conds):])
+                            cur_conds.append(f"Not({guard})")
+                elif re.match(r'return\b', block_txt[idx:]):
+                    semi = block_txt.find(';', idx)
+                    raw_ret = block_txt[idx + 6:semi if semi != -1 else n].strip()
+                    branches.append((list(cur_conds), raw_ret.replace('"', '').replace("'", "")))
+                    exit_paths.append(list(cur_conds))
+                    break
+                else:
+                    cands = [p for p in (block_txt.find(';', idx), block_txt.find('{', idx)) if p != -1]
+                    idx = (min(cands) + 1) if cands else n
+            return exit_paths
+
+        walk_brace_stmts(body, [])
+        ignored = {"and", "or", "not", "And", "Or", "Not", "Implies", "Min", "Max", "Abs", "True", "False", "None"}
+        sketches: List[LairMorphism] = []
+        for idx, (conds, ret_val) in enumerate(branches, start=1):
+            final_expr = " and ".join(conds) if conds else "True"
+            for tok in re.findall(r'\b[a-zA-Z_][a-zA-Z0-9_]*\b', final_expr):
+                if tok not in ignored:
+                    if tok.startswith("len_"):
+                        self._register_auto_var(tok, "Int")
+                    elif re.search(rf'\b{tok}\b\s*(==|!=)\s*(True|False)', final_expr) or tok.startswith(("is_", "has_", "use_", "account_", "sync_", "halted")):
+                        self._register_auto_var(tok, "Bool")
+                    else:
+                        self._register_auto_var(tok, "Real")
+            sketches.append(LairMorphism(
+                id=f"{func_name}_R{idx}",
+                source_obj=source_obj,
+                target_obj=ret_val,
+                pre_condition=final_expr,
+                status=RuleStatus.DEFAULT,
+                source_citation=f"{lang.upper()} AST {func_name} branch #{idx}"
+            ))
+        return sketches
+
+    def compile_to_language(self, lang: str = "rust", func_name: str = "evaluate_verified_rules") -> str:
+        lang_norm = lang.lower()
+        order = {"HARD_AXIOM": 0, "EXCEPTION": 1, "DEFAULT": 2}
+        sorted_rules = sorted(self.patchwork.values(), key=lambda m: order[m.status.value])
+
+        def to_c_expr(expr: str) -> str:
+            s = self._python_to_z3_str(expr)
+            try:
+                tree = ast.parse(s, mode="eval")
+                class Z3ToC(ast.NodeTransformer):
+                    def visit_Call(self, n):
+                        self.generic_visit(n)
+                        if isinstance(n.func, ast.Name):
+                            if n.func.id == "And":
+                                return ast.Name(id="(" + " && ".join(ast.unparse(a) for a in n.args) + ")", ctx=ast.Load())
+                            if n.func.id == "Or":
+                                return ast.Name(id="(" + " || ".join(ast.unparse(a) for a in n.args) + ")", ctx=ast.Load())
+                            if n.func.id == "Not":
+                                return ast.Name(id=f"!({ast.unparse(n.args[0])})", ctx=ast.Load())
+                        return n
+                out = ast.unparse(ast.fix_missing_locations(Z3ToC().visit(tree)))
+            except Exception:
+                out = expr
+            return out.replace("True", "true").replace("False", "false")
+
+        if lang_norm in ("rs", "rust"):
+            ty_map = {"Real": "f64", "Int": "i64", "Bool": "bool", "String": "&str"}
+            params = ", ".join(f"{k}: {ty_map.get(t, 'f64')}" for k, t in self.var_types.items())
+            lines = [f"pub fn {func_name}({params}) -> &'static str {{"]
+            for m in sorted_rules:
+                cond = to_c_expr(m.pre_condition)
+                lines.append(f"    if {cond} {{ return \"{m.target_obj}\"; }}")
+            lines.append("    \"UNCOVERED_FALLBACK\"")
+            lines.append("}")
+            return "\n".join(lines)
+
+        if lang_norm in ("ts", "typescript", "js"):
+            ty_map = {"Real": "number", "Int": "number", "Bool": "boolean", "String": "string"}
+            params = ", ".join(f"{k}: {ty_map.get(t, 'number')}" for k, t in self.var_types.items())
+            lines = [f"export function {func_name}({params}): string {{"]
+            for m in sorted_rules:
+                cond = to_c_expr(m.pre_condition)
+                lines.append(f"  if ({cond}) {{ return \"{m.target_obj}\"; }}")
+            lines.append("  return \"UNCOVERED_FALLBACK\";")
+            lines.append("}")
+            return "\n".join(lines)
+
+        params = ", ".join(self.var_types.keys())
+        lines = [f"def {func_name}({params}) -> str:"]
+        for idx, m in enumerate(sorted_rules):
+            kw = "if" if idx == 0 else "elif"
+            lines.append(f"    {kw} {m.pre_condition}:")
+            lines.append(f"        return \"{m.target_obj}\"")
+        lines.append("    return \"UNCOVERED_FALLBACK\"")
+        return "\n".join(lines)
+
     def extract_ast_sketches(self, source_code: str, func_name: str, source_obj: str = "Input") -> List[LairMorphism]:
         """
         Deterministic Symbolic Execution Functor (Python AST -> Lair Sketches):

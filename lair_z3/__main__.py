@@ -1,6 +1,7 @@
 import ast
 import json
 import os
+import re
 import sys
 from rich.console import Console
 from rich.panel import Panel
@@ -12,15 +13,32 @@ def main():
     if len(sys.argv) < 3:
         console.print(
             "[bold red]Usage:[/bold red]\n"
-            "  lair-z3 audit <file.py> [function]\n"
-            "  lair-z3 graph <file.py> [function]\n"
-            "  lair-z3 export <file.py> [function]\n"
-            "  lair-z3 testgen <file.py> [function]\n"
-            "  lair-z3 merge <frame1.lair.json> <frame2.lair.json> [--belnap]"
+            "  lair-z3 audit <file.(py|rs|cpp|c|ts|js|go|java)> [function]\n"
+            "  lair-z3 graph <file.(py|rs|cpp|c|ts|js|go|java)> [function]\n"
+            "  lair-z3 export <file.(py|rs|cpp|c|ts|js|go|java)> [function]\n"
+            "  lair-z3 testgen <file.(py|rs|cpp|c|ts|js|go|java)> [function]\n"
+            "  lair-z3 merge <frame1.lair.json> <frame2.lair.json> [--belnap]\n"
+            "  lair-z3 compile <frame.lair.json> --lang <rust|cpp|ts|python>"
         )
         sys.exit(1)
 
     cmd = sys.argv[1].lower()
+
+    if cmd == "compile":
+        json_file = sys.argv[2]
+        lang = "rust"
+        if "--lang" in sys.argv:
+            idx = sys.argv.index("--lang")
+            if idx + 1 < len(sys.argv):
+                lang = sys.argv[idx + 1]
+        engine = LairEngine()
+        with open(json_file, "r", encoding="utf-8") as fp:
+            d = json.load(fp)
+        engine.init_domain(d.get("variable_types", {}))
+        engine.patchwork = {x["id"]: LairMorphism(**x) for x in d.get("patchwork_n0", [])}
+        compiled = engine.compile_to_language(lang=lang)
+        console.print(Panel(compiled, title=f"Lair Realization Functor -> {lang.upper()}", border_style="cyan"))
+        return
 
     if cmd == "merge":
         if len(sys.argv) < 4:
@@ -55,28 +73,41 @@ def main():
 
     filepath = sys.argv[2]
     target_fn = sys.argv[3] if len(sys.argv) > 3 else None
+    ext = os.path.splitext(filepath)[1].lower().lstrip(".") or "py"
 
     with open(filepath, "r", encoding="utf-8") as f:
         src = f.read()
 
-    tree = ast.parse(src)
-    functions = [
-        n.name for n in ast.walk(tree)
-        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and not n.name.endswith("_old")
-        and any(isinstance(sub, ast.If) for sub in ast.walk(n))
-        and any(isinstance(sub, ast.Return) and sub.value is not None for sub in ast.walk(n))
-    ]
     if target_fn:
         functions = [target_fn]
+    elif ext == "py":
+        tree = ast.parse(src)
+        functions = [
+            n.name for n in ast.walk(tree)
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and not n.name.endswith("_old")
+            and any(isinstance(sub, ast.If) for sub in ast.walk(n))
+            and any(isinstance(sub, ast.Return) and sub.value is not None for sub in ast.walk(n))
+        ]
+    else:
+        patterns = [
+            r'\bfn\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:<[^>]+>)?\s*\(',
+            r'\bfunction\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:<[^>]+>)?\s*\(',
+            r'\bfunc\s+(?:\([^)]+\)\s*)?([a-zA-Z_][a-zA-Z0-9_]*)\s*\(',
+            r'\b(?:bool|int|int64_t|double|float|void|char\s*\*|std::string|String)\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\(',
+        ]
+        found = []
+        for pat in patterns:
+            found.extend(re.findall(pat, src))
+        functions = [fn for fn in dict.fromkeys(found) if fn not in ("if", "while", "for", "switch", "main")]
 
     for fn in functions:
         engine = LairEngine()
         try:
-            sketches = engine.extract_ast_sketches(src, fn, source_obj=fn)
+            sketches = engine.extract_sketches(src, fn, lang=ext, source_obj=fn)
             verdict = engine.audit_patchwork(sketches)
             if cmd == "graph":
-                console.print(Panel(verdict.get("mermaid_graph", ""), title=f"Mermaid Graph: {fn}", border_style="cyan"))
+                console.print(Panel(verdict.get("mermaid_graph", ""), title=f"Mermaid Graph ({ext.upper()}): {fn}", border_style="cyan"))
             elif cmd == "export":
                 out_json = f"{fn}.lair.json"
                 console.print(engine.export_json(out_json))
@@ -91,7 +122,7 @@ def main():
                 color = "green" if verdict["status"] == "VALID" else "yellow"
                 console.print(Panel(
                     json.dumps(verdict, indent=2),
-                    title=f"Lair + Z3 Formal Audit: {filepath}::{fn} ({len(sketches)} branches)",
+                    title=f"Lair + Z3 Polyglot Audit [{ext.upper()}]: {filepath}::{fn} ({len(sketches)} branches)",
                     border_style=color
                 ))
         except Exception as e:
