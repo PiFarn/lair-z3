@@ -560,6 +560,8 @@ class LairEngine:
                     w_dict[d.name()] = (val_s == "True")
                 elif val_s.lstrip("-").isdigit():
                     w_dict[d.name()] = int(val_s)
+                elif len(val_s) >= 2 and val_s.startswith('"') and val_s.endswith('"'):
+                    w_dict[d.name()] = val_s[1:-1]
                 else:
                     w_dict[d.name()] = val_s
             return w_dict
@@ -709,7 +711,12 @@ class LairEngine:
             f"_spec = importlib.util.spec_from_file_location('audited_mod', r'{abs_path}')",
             "_mod = importlib.util.module_from_spec(_spec)",
             "_spec.loader.exec_module(_mod)",
-            f"_target_fn = getattr(_mod, '{func_name}')",
+            f"_target_fn = getattr(_mod, '{func_name}', None)",
+            "if _target_fn is None:",
+            "    for _, _cls in inspect.getmembers(_mod, inspect.isclass):",
+            f"        if hasattr(_cls, '{func_name}') and _cls.__module__ == _mod.__name__:",
+            f"            _target_fn = getattr(_cls(), '{func_name}')",
+            "            break",
             "_sig_params = list(inspect.signature(_target_fn).parameters.keys())",
             "",
             f"class TestLair_{func_name}(unittest.TestCase):",
