@@ -200,6 +200,7 @@ class LairEngine:
             "Or": lambda *a: z3.Or(*[_to_bool(x) for x in a]),
             "Not": lambda x: z3.Not(_to_bool(x)),
             "Implies": lambda a, b: z3.Implies(_to_bool(a), _to_bool(b)),
+            "StringVal": z3.StringVal,
             "Min": lambda a, b: z3.If(a <= b, a, b),
             "Max": lambda a, b: z3.If(a >= b, a, b),
             "Abs": lambda a: z3.If(a >= 0, a, -a),
@@ -436,6 +437,10 @@ class LairEngine:
                 s = re.sub(rf"\b{re.escape(k_loc)}\b", f"({local_env[k_loc]})", s)
             return s
 
+        ann_map = {"str": "String", "bool": "Bool", "int": "Int", "float": "Real"}
+        for arg in target_fn.args.args:
+            if isinstance(arg.annotation, ast.Name) and arg.annotation.id in ann_map:
+                self._register_auto_var(arg.arg, ann_map[arg.annotation.id])
         def walk_block(stmts: List[ast.stmt], acc_conds: List[str], local_env: Dict[str, str]) -> List[List[str]]:
             cur_conds = list(acc_conds)
             cur_env = dict(local_env)
