@@ -463,10 +463,21 @@ class LairEngine:
         branches: List[Tuple[List[str], str]] = []
 
         def normalize_ast_expr(expr_node: ast.AST, local_env: Dict[str, str], active_conds: Optional[List[str]] = None) -> str:
-            raw_denoms: List[ast.AST] = []
-            for sub in ast.walk(expr_node):
-                if isinstance(sub, ast.BinOp) and isinstance(sub.op, (ast.Div, ast.FloorDiv)):
-                    raw_denoms.append(sub.right)
+            raw_denoms: List[Tuple[List[str], ast.AST]] = []
+
+            def _collect_divs(node: ast.AST, guard_nodes: List[ast.AST]) -> None:
+                if isinstance(node, ast.IfExp):
+                    _collect_divs(node.test, guard_nodes)
+                    _collect_divs(node.body, guard_nodes + [node.test])
+                    _collect_divs(node.orelse, guard_nodes + [ast.UnaryOp(op=ast.Not(), operand=node.test)])
+                    return
+                if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Div, ast.FloorDiv)):
+                    raw_denoms.append((list(guard_nodes), node.right))
+                for child in ast.iter_child_nodes(node):
+                    _collect_divs(child, guard_nodes)
+
+            _collect_divs(expr_node, [])
+
 
             class Symbolizer(ast.NodeTransformer):
                 def visit_Call(self, n):
@@ -499,11 +510,15 @@ class LairEngine:
                     text = re.sub(rf"\b{re.escape(k_loc)}\b", f"({local_env[k_loc]})", text)
                 return text
 
-            for d_node in raw_denoms:
+            for g_nodes, d_node in raw_denoms:
                 d_trans = Symbolizer().visit(ast.fix_missing_locations(ast.parse(ast.unparse(d_node), mode="eval").body))
                 d_str = _subst_env(ast.unparse(d_trans))
                 if d_str.strip() not in ("0", "0.0"):
-                    self.div_guards.append((list(active_conds or []), d_str))
+                    extra_conds = []
+                    for gn in g_nodes:
+                        g_trans = Symbolizer().visit(ast.fix_missing_locations(ast.parse(ast.unparse(gn), mode="eval").body))
+                        extra_conds.append(f"({_subst_env(ast.unparse(g_trans))})")
+                    self.div_guards.append((list(active_conds or []) + extra_conds, d_str))
 
             transformed = Symbolizer().visit(ast.fix_missing_locations(ast.parse(ast.unparse(expr_node), mode="eval").body))
             return _subst_env(ast.unparse(transformed))
