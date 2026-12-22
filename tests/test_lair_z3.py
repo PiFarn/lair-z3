@@ -137,6 +137,41 @@ def calc_position_size(equity: float, entry: float, stop_loss: float) -> float:
         self.assertEqual(verdict_ok["status"], "VALID")
 
 
+    def test_decorator_with_constraints_pullback_and_meta_rules(self):
+        from lair_z3 import RecursiveMetaRule
+
+        pb = Pullback(
+            id="PB_FEED",
+            left_frame="guard_order",
+            right_frame="MarketFeed",
+            sync_condition="feed_ok == True",
+            on_rupture_action="BLOCK_STALE_FEED",
+        )
+        mr = RecursiveMetaRule(
+            id="MR_ALL_REGIMES",
+            target_level=0,
+            description="All rules must apply across all regimes",
+            z3_expression="covers_all_regimes",
+        )
+
+        @verified_by_lair(
+            require_exhaustiveness=True,
+            pullbacks=[pb],
+            meta_rules=[mr],
+            constraints=["equity >= 0"],
+            regimes=["REAL_PROD", "DRY_RUN"],
+        )
+        def guard_order(equity: float, feed_ok: bool) -> str:
+            if not feed_ok:
+                return "BLOCK_STALE_FEED"
+            if equity <= 0:
+                return "BLOCK_INSOLVENT"
+            return "ALLOW"
+
+        self.assertEqual(guard_order(1000.0, True), "ALLOW")
+        self.assertEqual(guard_order.__lair_verdict__["status"], "VALID")
+
+
 if __name__ == "__main__":
     unittest.main()
 

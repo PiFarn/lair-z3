@@ -1,17 +1,27 @@
 import inspect
 from functools import wraps
 from typing import Callable, List, Optional
-from .engine import LairEngine, ConservationInvariant, UniversalCocone
+from .engine import (
+    LairEngine,
+    ConservationInvariant,
+    Pullback,
+    RecursiveMetaRule,
+    UniversalCocone,
+)
 
 def verified_by_lair(
     invariants: Optional[List[ConservationInvariant]] = None,
     require_exhaustiveness: bool = False,
     fail_on_conflict: bool = True,
+    pullbacks: Optional[List[Pullback]] = None,
+    meta_rules: Optional[List[RecursiveMetaRule]] = None,
+    constraints: Optional[List[str]] = None,
+    regimes: Optional[List[str]] = None,
 ):
     """
     Formal verification decorator executed at module import time:
     Extracts the decorated function's AST and proves via Z3 the absence of dead branches,
-    conflicts, and invariant violations.
+    division-by-zero risks, conflicts, pullback ruptures, and invariant/meta-rule violations.
     """
     def decorator(func: Callable) -> Callable:
         src = inspect.getsource(func)
@@ -20,7 +30,13 @@ def verified_by_lair(
         clean_src = "\n".join(line[indent:] for line in lines if not line.strip().startswith("@"))
 
         engine = LairEngine()
+        if regimes:
+            engine.regimes = list(regimes)
+
         sketches = engine.extract_ast_sketches(clean_src, func.__name__, source_obj=func.__name__)
+        if constraints:
+            engine.domain_constraints.extend(constraints)
+
         cocones = []
         if require_exhaustiveness and sketches:
             cocones.append(UniversalCocone(
@@ -30,7 +46,14 @@ def verified_by_lair(
                 require_exhaustiveness=True,
             ))
 
-        verdict = engine.audit_patchwork(sketches, invariants=invariants, cocones=cocones)
+        verdict = engine.audit_patchwork(
+            sketches,
+            invariants=invariants,
+            pullbacks=pullbacks,
+            cocones=cocones,
+            meta_rules=meta_rules,
+            reset=True,
+        )
         func.__lair_verdict__ = verdict
         if fail_on_conflict and verdict["status"] == "CONFLICT":
             raise AssertionError(f"Lair+Z3 formal proof failed for '{func.__name__}': {verdict['details']}")
@@ -42,3 +65,4 @@ def verified_by_lair(
         wrapper.__lair_verdict__ = verdict
         return wrapper
     return decorator
+
