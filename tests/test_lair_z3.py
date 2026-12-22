@@ -63,6 +63,20 @@ def evaluate_risk(equity: float, exposure: float, amount: float) -> str:
         self.assertEqual(binary_decision(5.0), "POSITIVE")
         self.assertEqual(binary_decision.__lair_verdict__["status"], "VALID")
 
+    def test_division_by_zero_detection(self):
+        unsafe_code = """
+def calc_position_size(equity: float, entry: float, stop_loss: float) -> float:
+    if equity <= 0:
+        return 0.0
+    return (equity * 0.01) / (entry - stop_loss)
+"""
+        engine = LairEngine()
+        sketches = engine.extract_ast_sketches(unsafe_code, "calc_position_size")
+        verdict = engine.audit_patchwork(sketches)
+        self.assertEqual(verdict["status"], "CONFLICT")
+        self.assertTrue(any("DIVISION BY ZERO" in d for d in verdict["details"]))
+
+
 if __name__ == "__main__":
     unittest.main()
 

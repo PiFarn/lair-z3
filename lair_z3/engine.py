@@ -114,6 +114,7 @@ class LairEngine:
         self.vars_before: Dict[str, Any] = {}
         self.vars_after: Dict[str, Any] = {}
         self.domain_constraints: List[str] = []
+        self.div_guards: List[Tuple[List[str], str]] = []
         self.patchwork: Dict[str, LairMorphism] = {}
         self.invariants: List[ConservationInvariant] = []
         self.pullbacks: List[Pullback] = []
@@ -132,6 +133,7 @@ class LairEngine:
         self.vars_before = {k: type_map[t](k) for k, t in variable_types.items() if t in type_map}
         self.vars_after = {f"{k}_next": type_map[t](f"{k}_next") for k, t in variable_types.items() if t in type_map}
         self.domain_constraints = []
+        self.div_guards: List[Tuple[List[str], str]] = []
         self.patchwork = {}
         self.invariants = []
         self.pullbacks = []
@@ -398,7 +400,8 @@ class LairEngine:
         """
         Deterministic Symbolic Execution Functor (Python AST -> Lair Sketches):
         - Substitutes local intermediate assignments symbolically
-        - Translates len(x) -> len_x (Int >= 0), min/max -> Min/Max
+        - Tracks division denominators (a / b) to prove b != 0 under active path guards
+        - Translates len(x) -> len_x (Int >= 0), min/max -> Min/Max, abs -> Abs
         - Extracts all conditional execution paths leading to a 'return'
         """
         tree = ast.parse(source_code)
@@ -410,9 +413,15 @@ class LairEngine:
         if target_fn is None:
             raise ValueError(f"Function '{func_name}' not found.")
 
+        self.div_guards = []
         branches: List[Tuple[List[str], str]] = []
 
-        def normalize_ast_expr(expr_node: ast.AST, local_env: Dict[str, str]) -> str:
+        def normalize_ast_expr(expr_node: ast.AST, local_env: Dict[str, str], active_conds: Optional[List[str]] = None) -> str:
+            raw_denoms: List[ast.AST] = []
+            for sub in ast.walk(expr_node):
+                if isinstance(sub, ast.BinOp) and isinstance(sub.op, (ast.Div, ast.FloorDiv)):
+                    raw_denoms.append(sub.right)
+
             class Symbolizer(ast.NodeTransformer):
                 def visit_Call(self, n):
                     self.generic_visit(n)
@@ -439,16 +448,25 @@ class LairEngine:
                     flat = re.sub(r'[^a-zA-Z0-9_]', '_', ast.unparse(n))
                     return ast.Name(id=flat, ctx=ast.Load())
 
+            def _subst_env(text: str) -> str:
+                for k_loc in sorted(local_env.keys(), key=len, reverse=True):
+                    text = re.sub(rf"\b{re.escape(k_loc)}\b", f"({local_env[k_loc]})", text)
+                return text
+
+            for d_node in raw_denoms:
+                d_trans = Symbolizer().visit(ast.fix_missing_locations(ast.parse(ast.unparse(d_node), mode="eval").body))
+                d_str = _subst_env(ast.unparse(d_trans))
+                if d_str.strip() not in ("0", "0.0"):
+                    self.div_guards.append((list(active_conds or []), d_str))
+
             transformed = Symbolizer().visit(ast.fix_missing_locations(ast.parse(ast.unparse(expr_node), mode="eval").body))
-            s = ast.unparse(transformed)
-            for k_loc in sorted(local_env.keys(), key=len, reverse=True):
-                s = re.sub(rf"\b{re.escape(k_loc)}\b", f"({local_env[k_loc]})", s)
-            return s
+            return _subst_env(ast.unparse(transformed))
 
         ann_map = {"str": "String", "bool": "Bool", "int": "Int", "float": "Real"}
         for arg in target_fn.args.args:
             if isinstance(arg.annotation, ast.Name) and arg.annotation.id in ann_map:
                 self._register_auto_var(arg.arg, ann_map[arg.annotation.id])
+
         def walk_block(stmts: List[ast.stmt], acc_conds: List[str], local_env: Dict[str, str]) -> List[List[str]]:
             cur_conds = list(acc_conds)
             cur_env = dict(local_env)
@@ -456,11 +474,11 @@ class LairEngine:
 
             for st in stmts:
                 if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name):
-                    cur_env[st.targets[0].id] = normalize_ast_expr(st.value, cur_env)
+                    cur_env[st.targets[0].id] = normalize_ast_expr(st.value, cur_env, cur_conds)
                 elif isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name) and st.value is not None:
-                    cur_env[st.target.id] = normalize_ast_expr(st.value, cur_env)
+                    cur_env[st.target.id] = normalize_ast_expr(st.value, cur_env, cur_conds)
                 elif isinstance(st, ast.If):
-                    test_str = normalize_ast_expr(st.test, cur_env)
+                    test_str = normalize_ast_expr(st.test, cur_env, cur_conds)
                     if_exits = walk_block(st.body, cur_conds + [f"({test_str})"], cur_env)
                     else_exits = walk_block(st.orelse, cur_conds + [f"Not({test_str})"], cur_env) if st.orelse else []
                     exit_paths.extend(if_exits)
@@ -468,9 +486,10 @@ class LairEngine:
                     base_len = len(cur_conds)
                     guards = [" and ".join(e[base_len:]) for e in (if_exits + else_exits) if len(e) > base_len]
                     if guards:
-                        combined = f"Or({", ".join(guards)})" if len(guards) > 1 else guards[0]
+                        combined = f"Or({', '.join(guards)})" if len(guards) > 1 else guards[0]
                         cur_conds.append(f"Not({combined})")
                 elif isinstance(st, ast.Return) and st.value is not None:
+                    normalize_ast_expr(st.value, cur_env, cur_conds)
                     ret_str = ast.unparse(st.value).replace("'", "").replace('"', "")
                     branches.append((list(cur_conds), ret_str))
                     exit_paths.append(list(cur_conds))
@@ -482,17 +501,19 @@ class LairEngine:
         ignored = {"And", "Or", "Not", "Implies", "Min", "Max", "Abs", "int", "float", "abs", "True", "False", "None"}
         sketches: List[LairMorphism] = []
 
-        for idx, (conds, ret_val) in enumerate(branches, start=1):
-            final_expr = " and ".join(conds) if conds else "True"
-            for tok in re.findall(r'\b[a-zA-Z_][a-zA-Z0-9_]*\b', final_expr):
+        all_exprs_for_vars = [cond for conds, _ in branches for cond in conds] + [d for _, d in self.div_guards]
+        for expr in all_exprs_for_vars:
+            for tok in re.findall(r'\b[a-zA-Z_][a-zA-Z0-9_]*\b', expr):
                 if tok not in ignored:
                     if tok.startswith("len_"):
                         self._register_auto_var(tok, "Int")
-                    elif re.search(rf'\b{tok}\b\s*(==|!=)\s*(True|False)', final_expr) or tok.startswith(("is_", "has_", "use_", "halted", "dry_run")):
+                    elif re.search(rf'\b{tok}\b\s*(==|!=)\s*(True|False)', expr) or tok.startswith(("is_", "has_", "use_", "halted", "dry_run")):
                         self._register_auto_var(tok, "Bool")
                     else:
                         self._register_auto_var(tok, "Real")
 
+        for idx, (conds, ret_val) in enumerate(branches, start=1):
+            final_expr = " and ".join(conds) if conds else "True"
             sketches.append(LairMorphism(
                 id=f"{func_name}_R{idx}",
                 source_obj=source_obj,
@@ -502,6 +523,7 @@ class LairEngine:
                 source_citation=f"AST {func_name} branch #{idx}"
             ))
         return sketches
+
 
     def audit_patchwork(
         self,
@@ -683,6 +705,22 @@ class LairEngine:
                         ex = {d.name(): str(mod[d]) for d in mod.decls()}
                         conflicts.append(f"NON-COMMUTATIVE DIAGRAM '{dg.id}' ({target_l} != {target_r}) on {ex}.")
                     base_solver.pop()
+        for path_conds, denom_expr in getattr(self, "div_guards", []):
+            try:
+                base_solver.push()
+                for pc in path_conds:
+                    base_solver.add(self._eval_z3(pc))
+                base_solver.add(self._eval_z3(f"({denom_expr}) == 0"))
+                if base_solver.check() == z3.sat:
+                    ex = _extract_model_dict(base_solver.model())
+                    conflicts.append(
+                        f"DIVISION BY ZERO: denominator '{denom_expr}' can be 0 on reachable path with {ex}."
+                    )
+            except Exception:
+                pass
+            finally:
+                base_solver.pop()
+
 
         target_witness_rules = healthy_rules if belnap_mode else active_rules
         witnesses = {m.id: initial_witnesses[m.id] for m in target_witness_rules if m.id in initial_witnesses}

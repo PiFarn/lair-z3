@@ -10,10 +10,14 @@ from .engine import LairEngine, LairMorphism, ConservationInvariant, Pullback
 console = Console()
 
 def main():
-    if len(sys.argv) < 3:
+    llm_feedback = "--llm-feedback" in sys.argv
+    belnap_mode = "--belnap" in sys.argv
+    clean_args = [a for a in sys.argv if a not in ("--llm-feedback", "--belnap")]
+
+    if len(clean_args) < 3:
         console.print(
             "[bold red]Usage:[/bold red]\n"
-            "  lair-z3 audit <file.(py|rs|cpp|c|ts|js|go|java)> [function]\n"
+            "  lair-z3 audit <file.(py|rs|cpp|c|ts|js|go|java)> [function] [--llm-feedback]\n"
             "  lair-z3 graph <file.(py|rs|cpp|c|ts|js|go|java)> [function]\n"
             "  lair-z3 export <file.(py|rs|cpp|c|ts|js|go|java)> [function]\n"
             "  lair-z3 testgen <file.py> [function]\n"
@@ -22,19 +26,19 @@ def main():
         )
         sys.exit(1)
 
-    cmd = sys.argv[1].lower()
+    cmd = clean_args[1].lower()
     exit_code = 0
 
     if cmd == "compile":
-        json_file = sys.argv[2]
+        json_file = clean_args[2]
         if not os.path.exists(json_file):
             console.print(f"[bold red]Error: file '{json_file}' not found.[/bold red]")
             sys.exit(1)
         lang = "rust"
-        if "--lang" in sys.argv:
-            idx = sys.argv.index("--lang")
-            if idx + 1 < len(sys.argv):
-                lang = sys.argv[idx + 1]
+        if "--lang" in clean_args:
+            idx = clean_args.index("--lang")
+            if idx + 1 < len(clean_args):
+                lang = clean_args[idx + 1]
         engine = LairEngine()
         with open(json_file, "r", encoding="utf-8") as fp:
             d = json.load(fp)
@@ -45,15 +49,14 @@ def main():
         return
 
     if cmd == "merge":
-        if len(sys.argv) < 4:
+        if len(clean_args) < 4:
             console.print("[bold red]Usage: lair-z3 merge <frame1.json> <frame2.json> [--belnap][/bold red]")
             sys.exit(1)
-        f1, f2 = sys.argv[2], sys.argv[3]
+        f1, f2 = clean_args[2], clean_args[3]
         for fpath in (f1, f2):
             if not os.path.exists(fpath):
                 console.print(f"[bold red]Error: file '{fpath}' not found.[/bold red]")
                 sys.exit(1)
-        belnap_mode = "--belnap" in sys.argv
         engine = LairEngine()
         with open(f1, "r", encoding="utf-8") as fp:
             d1 = json.load(fp)
@@ -83,12 +86,12 @@ def main():
             sys.exit(2)
         return
 
-    filepath = sys.argv[2]
+    filepath = clean_args[2]
     if not os.path.exists(filepath):
         console.print(f"[bold red]Error: file '{filepath}' not found.[/bold red]")
         sys.exit(1)
 
-    target_fn = sys.argv[3] if len(sys.argv) > 3 else None
+    target_fn = clean_args[3] if len(clean_args) > 3 else None
     ext = os.path.splitext(filepath)[1].lower().lstrip(".") or "py"
 
     with open(filepath, "r", encoding="utf-8") as f:
@@ -141,14 +144,24 @@ def main():
                     ft.write(test_code)
                 console.print(f"[bold green]✅ Executable test suite synthesized into '{out_test}'.[/bold green]")
             else:
-                color = "green" if verdict["status"] == "VALID" else "yellow"
-                console.print(Panel(
-                    json.dumps(verdict, indent=2),
-                    title=f"Lair + Z3 Polyglot Audit [{ext.upper()}]: {filepath}::{fn} ({len(sketches)} branches)",
-                    border_style=color
-                ))
-                if verdict["status"] == "CONFLICT":
-                    exit_code = 2
+                if llm_feedback:
+                    if verdict["status"] == "VALID":
+                        print(f"LAIR_Z3_AUDIT_OK: {filepath}::{fn} ({len(sketches)} reachable branches verified).")
+                    else:
+                        print(f"LAIR_Z3_AUDIT_FAILED: {filepath}::{fn}")
+                        for err in verdict.get("details", verdict.get("alerts", [])):
+                            print(f"- {err}")
+                        print("ACTION REQUIRED: Fix the logical conflicts, dead branches, or division-by-zero risks above while preserving function signature.")
+                        exit_code = 2
+                else:
+                    color = "green" if verdict["status"] == "VALID" else "yellow"
+                    console.print(Panel(
+                        json.dumps(verdict, indent=2),
+                        title=f"Lair + Z3 Polyglot Audit [{ext.upper()}]: {filepath}::{fn} ({len(sketches)} branches)",
+                        border_style=color
+                    ))
+                    if verdict["status"] == "CONFLICT":
+                        exit_code = 2
         except Exception as e:
             console.print(f"[bold red]Audit failed for {filepath}::{fn} -> {type(e).__name__}: {e}[/bold red]")
             exit_code = 1
@@ -158,3 +171,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
