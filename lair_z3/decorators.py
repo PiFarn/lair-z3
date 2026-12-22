@@ -1,4 +1,5 @@
 import inspect
+import textwrap
 from functools import wraps
 from typing import Callable, List, Optional
 from .engine import (
@@ -26,8 +27,11 @@ def verified_by_lair(
     def decorator(func: Callable) -> Callable:
         src = inspect.getsource(func)
         lines = src.splitlines()
-        indent = len(lines[0]) - len(lines[0].lstrip())
-        clean_src = "\n".join(line[indent:] for line in lines if not line.strip().startswith("@"))
+        def_idx = next(
+            (i for i, l in enumerate(lines) if l.lstrip().startswith(("def ", "async def "))),
+            0,
+        )
+        clean_src = textwrap.dedent("\n".join(lines[def_idx:]))
 
         engine = LairEngine()
         if regimes:
