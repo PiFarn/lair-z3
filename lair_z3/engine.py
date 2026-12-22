@@ -766,6 +766,39 @@ class LairEngine:
                 pass
             finally:
                 base_solver.pop()
+        # Recursive Frames (N_0 -> N_1 -> N_k) & Regime Governance Verification
+        for m in rules:
+            if m.is_critical and "ALL" not in m.active_regimes:
+                missing_regimes = [r for r in self.regimes if r not in m.active_regimes]
+                if missing_regimes:
+                    conflicts.append(
+                        f"REGIME INVARIANT VIOLATION: critical rule '{m.id}' bypasses regimes {missing_regimes}."
+                    )
+
+        for mr in self.meta_rules:
+            for m in rules:
+                if m.level != mr.target_level:
+                    continue
+                meta_solver = z3.Solver()
+                meta_env = {
+                    "level": z3.IntVal(m.level),
+                    "is_critical": z3.BoolVal(m.is_critical),
+                    "is_hard_axiom": z3.BoolVal(m.status == RuleStatus.HARD_AXIOM),
+                    "is_exception": z3.BoolVal(m.status == RuleStatus.EXCEPTION),
+                    "regime_count": z3.IntVal(len(m.active_regimes)),
+                    "covers_all_regimes": z3.BoolVal(
+                        "ALL" in m.active_regimes or all(r in m.active_regimes for r in self.regimes)
+                    ),
+                    "has_post_condition": z3.BoolVal(m.post_condition.strip() != "True"),
+                }
+                try:
+                    meta_solver.add(z3.Not(self._eval_z3(mr.z3_expression, env_vars=meta_env)))
+                    if meta_solver.check() == z3.sat:
+                        conflicts.append(
+                            f"RECURSIVE META-RULE VIOLATION '{mr.id}' on N_{m.level} rule '{m.id}': {mr.description}."
+                        )
+                except Exception as exc:
+                    conflicts.append(f"RECURSIVE META-RULE EVAL ERROR '{mr.id}': {exc}")
 
 
         target_witness_rules = healthy_rules if belnap_mode else active_rules

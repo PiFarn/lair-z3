@@ -3,6 +3,8 @@ from lair_z3 import (
     LairEngine,
     LairMorphism,
     ConservationInvariant,
+    RecursiveMetaRule,
+    RuleStatus,
     Pullback,
     verified_by_lair,
 )
@@ -97,6 +99,42 @@ def calc_position_size(equity: float, entry: float, stop_loss: float) -> float:
         cpp_out = engine.compile_to_language(lang="cpp", func_name="route_order_verified")
         self.assertIn("const char* route_order_verified(", cpp_out)
         self.assertIn("POST_LIMIT_MAKER", cpp_out)
+
+
+    def test_recursive_meta_rules_and_regimes(self):
+        from lair_z3 import RecursiveMetaRule, RuleStatus
+
+        engine = LairEngine()
+        engine.init_domain({"exposure": "Real", "equity": "Real"}, regimes=["REAL_PROD", "DRY_RUN"])
+
+        # Critical rule accidentally disabled in DRY_RUN -> must trigger regime conflict
+        risk_rule = LairMorphism(
+            id="R_MAX_DRAWDOWN",
+            level=0,
+            source_obj="Order",
+            target_obj="BLOCK",
+            pre_condition="exposure > equity * 0.20",
+            status=RuleStatus.DEFAULT,
+            is_critical=True,
+            active_regimes=["REAL_PROD"],
+        )
+        meta_rule = RecursiveMetaRule(
+            id="META_N1_CRITICAL_AXIOM",
+            target_level=0,
+            description="Every critical N_0 rule must be a HARD_AXIOM active across all regimes",
+            z3_expression="Implies(is_critical, And(is_hard_axiom, covers_all_regimes))",
+        )
+
+        verdict = engine.audit_patchwork([risk_rule], meta_rules=[meta_rule])
+        self.assertEqual(verdict["status"], "CONFLICT")
+        self.assertTrue(any("REGIME INVARIANT VIOLATION" in d for d in verdict["details"]))
+        self.assertTrue(any("RECURSIVE META-RULE VIOLATION" in d for d in verdict["details"]))
+
+        # Fix the rule to satisfy N_1 governance
+        risk_rule.status = RuleStatus.HARD_AXIOM
+        risk_rule.active_regimes = ["ALL"]
+        verdict_ok = engine.audit_patchwork([risk_rule], meta_rules=[meta_rule])
+        self.assertEqual(verdict_ok["status"], "VALID")
 
 
 if __name__ == "__main__":
