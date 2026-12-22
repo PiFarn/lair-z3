@@ -171,6 +171,28 @@ def calc_position_size(equity: float, entry: float, stop_loss: float) -> float:
         self.assertEqual(guard_order(1000.0, True), "ALLOW")
         self.assertEqual(guard_order.__lair_verdict__["status"], "VALID")
 
+    def test_conditional_variable_reassignment_merge(self):
+        code = """
+def compute_net_edge(gross_bps: float, is_maker: bool) -> str:
+    fee_bps = 26.0
+    if is_maker:
+        fee_bps = 16.0
+    net_bps = gross_bps - fee_bps
+    if net_bps > 10.0:
+        return "EXECUTE"
+    if is_maker and gross_bps > 30.0:
+        return "DEAD_MAKER_BRANCH"
+    return "SKIP"
+"""
+        engine = LairEngine()
+        sketches = engine.extract_ast_sketches(code, "compute_net_edge")
+        self.assertEqual(len(sketches), 3)
+        verdict = engine.audit_patchwork(sketches)
+        # Branch #2 is dead because when is_maker=True and gross_bps > 30,
+        # fee_bps becomes 16.0 -> net_bps = gross_bps - 16.0 > 14.0 > 10.0 (caught by branch #1)
+        self.assertEqual(verdict["status"], "CONFLICT")
+        self.assertTrue(any("DEAD BRANCH" in d and "compute_net_edge_R2" in d for d in verdict["details"]))
+
 
 if __name__ == "__main__":
     unittest.main()

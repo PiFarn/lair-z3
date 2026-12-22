@@ -528,7 +528,9 @@ class LairEngine:
             if isinstance(arg.annotation, ast.Name) and arg.annotation.id in ann_map:
                 self._register_auto_var(arg.arg, ann_map[arg.annotation.id])
 
-        def walk_block(stmts: List[ast.stmt], acc_conds: List[str], local_env: Dict[str, str]) -> List[List[str]]:
+        def walk_block(
+            stmts: List[ast.stmt], acc_conds: List[str], local_env: Dict[str, str]
+        ) -> Tuple[List[List[str]], Dict[str, str], bool]:
             cur_conds = list(acc_conds)
             cur_env = dict(local_env)
             exit_paths: List[List[str]] = []
@@ -538,10 +540,21 @@ class LairEngine:
                     cur_env[st.targets[0].id] = normalize_ast_expr(st.value, cur_env, cur_conds)
                 elif isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name) and st.value is not None:
                     cur_env[st.target.id] = normalize_ast_expr(st.value, cur_env, cur_conds)
+                elif isinstance(st, ast.AugAssign) and isinstance(st.target, ast.Name):
+                    op_map = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.Div: "/", ast.FloorDiv: "//"}
+                    op_sym = op_map.get(type(st.op))
+                    if op_sym:
+                        rhs = normalize_ast_expr(st.value, cur_env, cur_conds)
+                        lhs = cur_env.get(st.target.id, st.target.id)
+                        cur_env[st.target.id] = f"(({lhs}) {op_sym} ({rhs}))"
                 elif isinstance(st, ast.If):
                     test_str = normalize_ast_expr(st.test, cur_env, cur_conds)
-                    if_exits = walk_block(st.body, cur_conds + [f"({test_str})"], cur_env)
-                    else_exits = walk_block(st.orelse, cur_conds + [f"Not({test_str})"], cur_env) if st.orelse else []
+                    if_exits, if_env, if_falls = walk_block(st.body, cur_conds + [f"({test_str})"], cur_env)
+                    if st.orelse:
+                        else_exits, else_env, else_falls = walk_block(st.orelse, cur_conds + [f"Not({test_str})"], cur_env)
+                    else:
+                        else_exits, else_env, else_falls = [], dict(cur_env), True
+
                     exit_paths.extend(if_exits)
                     exit_paths.extend(else_exits)
                     base_len = len(cur_conds)
@@ -549,15 +562,34 @@ class LairEngine:
                     if guards:
                         combined = f"Or({', '.join(guards)})" if len(guards) > 1 else guards[0]
                         cur_conds.append(f"Not({combined})")
+
+                    if not if_falls and not else_falls:
+                        return exit_paths, cur_env, False
+                    elif if_falls and else_falls:
+                        all_keys = set(if_env.keys()) | set(else_env.keys())
+                        merged_env = dict(cur_env)
+                        for k in all_keys:
+                            v_if = if_env.get(k, k)
+                            v_else = else_env.get(k, k)
+                            if v_if != v_else:
+                                merged_env[k] = f"If({test_str}, {v_if}, {v_else})"
+                            else:
+                                merged_env[k] = v_if
+                        cur_env = merged_env
+                    elif if_falls:
+                        cur_env = if_env
+                    else:
+                        cur_env = else_env
                 elif isinstance(st, ast.Return) and st.value is not None:
                     normalize_ast_expr(st.value, cur_env, cur_conds)
                     ret_str = ast.unparse(st.value).replace("'", "").replace('"', "")
                     branches.append((list(cur_conds), ret_str))
                     exit_paths.append(list(cur_conds))
-                    break
-            return exit_paths
+                    return exit_paths, cur_env, False
+            return exit_paths, cur_env, True
 
         walk_block(target_fn.body, [], {})
+
 
         ignored = {
             "and", "or", "not", "if", "else",
