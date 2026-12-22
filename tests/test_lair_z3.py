@@ -193,6 +193,17 @@ def compute_net_edge(gross_bps: float, is_maker: bool) -> str:
         self.assertEqual(verdict["status"], "CONFLICT")
         self.assertTrue(any("DEAD BRANCH" in d and "compute_net_edge_R2" in d for d in verdict["details"]))
 
+    def test_pure_ast_evaluator_security_and_optimize(self):
+        engine = LairEngine()
+        engine.init_domain({"x": "Real", "y": "Real"})
+        engine.domain_constraints = ["x >= 0", "x <= 10", "y >= 0", "y <= 20", "x + y <= 15"]
+
+        opt_res = engine.optimize_parameters("Min(x, y)", maximize=True)
+        self.assertEqual(opt_res["status"], "OPTIMAL")
+
+        with self.assertRaises(ValueError):
+            engine._eval_z3("().__class__.__base__")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -191,17 +191,20 @@ class LairEngine:
         except Exception:
             return expr_str
 
-    def _eval_z3(self, expr_str: str, env_vars: Optional[Dict[str, Any]] = None) -> z3.BoolRef:
+    def _eval_z3_expr(self, expr_str: str, env_vars: Optional[Dict[str, Any]] = None) -> Any:
         clean = self._python_to_z3_str(expr_str)
         if clean == "True":
             return z3.BoolVal(True)
+        if clean == "False":
+            return z3.BoolVal(False)
 
         def _to_bool(x):
+            if isinstance(x, bool):
+                return z3.BoolVal(x)
             return x if z3.is_bool(x) else (x != 0)
 
         base_env = env_vars if env_vars is not None else {**self.vars_before, **self.vars_after}
-        ctx = {
-            **base_env,
+        funcs = {
             "And": lambda *a: z3.And(*[_to_bool(x) for x in a]),
             "Or": lambda *a: z3.Or(*[_to_bool(x) for x in a]),
             "Not": lambda x: z3.Not(_to_bool(x)),
@@ -214,7 +217,93 @@ class LairEngine:
             "int": lambda a: a,
             "float": lambda a: a,
         }
-        return _to_bool(eval(clean, {"__builtins__": None}, ctx))
+
+        tree = ast.parse(clean, mode="eval")
+
+        def _visit(node: ast.AST) -> Any:
+            if isinstance(node, ast.Expression):
+                return _visit(node.body)
+            if isinstance(node, ast.Constant):
+                return node.value
+            if isinstance(node, ast.Name):
+                if node.id in base_env:
+                    return base_env[node.id]
+                if node.id == "True":
+                    return True
+                if node.id == "False":
+                    return False
+                raise ValueError(f"Unknown Z3 identifier: '{node.id}'")
+            if isinstance(node, ast.UnaryOp):
+                val = _visit(node.operand)
+                if isinstance(node.op, ast.USub):
+                    return -val
+                if isinstance(node.op, ast.UAdd):
+                    return +val
+                if isinstance(node.op, ast.Not):
+                    return z3.Not(_to_bool(val))
+                raise ValueError(f"Unsupported unary operator: {type(node.op).__name__}")
+            if isinstance(node, ast.BinOp):
+                left = _visit(node.left)
+                right = _visit(node.right)
+                if isinstance(node.op, ast.Add):
+                    return left + right
+                if isinstance(node.op, ast.Sub):
+                    return left - right
+                if isinstance(node.op, ast.Mult):
+                    return left * right
+                if isinstance(node.op, ast.Div):
+                    return left / right
+                if isinstance(node.op, ast.FloorDiv):
+                    return left / right
+                if isinstance(node.op, ast.Mod):
+                    return left % right
+                if isinstance(node.op, ast.Pow):
+                    return left ** right
+                raise ValueError(f"Unsupported binary operator: {type(node.op).__name__}")
+            if isinstance(node, ast.BoolOp):
+                vals = [_to_bool(_visit(v)) for v in node.values]
+                return z3.And(*vals) if isinstance(node.op, ast.And) else z3.Or(*vals)
+            if isinstance(node, ast.IfExp):
+                return z3.If(_to_bool(_visit(node.test)), _visit(node.body), _visit(node.orelse))
+            if isinstance(node, ast.Compare):
+                left = _visit(node.left)
+                results = []
+                for op, comp in zip(node.ops, node.comparators):
+                    right = _visit(comp)
+                    if isinstance(op, ast.Eq):
+                        results.append(left == right)
+                    elif isinstance(op, ast.NotEq):
+                        results.append(left != right)
+                    elif isinstance(op, ast.Lt):
+                        results.append(left < right)
+                    elif isinstance(op, ast.LtE):
+                        results.append(left <= right)
+                    elif isinstance(op, ast.Gt):
+                        results.append(left > right)
+                    elif isinstance(op, ast.GtE):
+                        results.append(left >= right)
+                    else:
+                        raise ValueError(f"Unsupported comparison operator: {type(op).__name__}")
+                    left = right
+                return results[0] if len(results) == 1 else z3.And(*results)
+            if isinstance(node, ast.Call):
+                if not isinstance(node.func, ast.Name) or node.func.id not in funcs:
+                    fn_label = ast.unparse(node.func)
+                    raise ValueError(f"Disallowed or unknown Z3 function call: '{fn_label}'")
+                if node.keywords:
+                    raise ValueError("Keyword arguments are not supported in Z3 expressions.")
+                args = [_visit(a) for a in node.args]
+                return funcs[node.func.id](*args)
+            raise ValueError(f"Disallowed AST node in Z3 expression: {type(node).__name__}")
+
+        return _visit(tree)
+
+    def _eval_z3(self, expr_str: str, env_vars: Optional[Dict[str, Any]] = None) -> z3.BoolRef:
+        res = self._eval_z3_expr(expr_str, env_vars=env_vars)
+        if isinstance(res, bool):
+            return z3.BoolVal(res)
+        return res if z3.is_bool(res) else (res != 0)
+
 
     def extract_sketches(self, source_code: str, func_name: str, lang: str = "python", source_obj: str = "Input") -> List[LairMorphism]:
         lang_norm = lang.lower().lstrip(".")
@@ -934,8 +1023,7 @@ class LairEngine:
         for inv in self.invariants:
             opt.add(self._eval_z3(inv.z3_expression))
 
-        clean_obj = self._python_to_z3_str(z3_objective)
-        obj_expr = eval(clean_obj, {"__builtins__": None}, self.vars_before)
+        obj_expr = self._eval_z3_expr(z3_objective, env_vars=self.vars_before)
         if maximize:
             opt.maximize(obj_expr)
         else:
@@ -945,6 +1033,7 @@ class LairEngine:
             mod = opt.model()
             return {"status": "OPTIMAL", "parameters": {d.name(): str(mod[d]) for d in mod.decls()}}
         return {"status": "INFEASIBLE"}
+
 
     def generate_mermaid(self) -> str:
         if not self.patchwork:
