@@ -26,10 +26,8 @@ Online LLMs write code fast, but they reason probabilistically. On real business
 
 ### 1. Install
 ```bash
-git clone https://github.com lair-z3
-python -m venv .venv
-source .venv/bin/activate
-pip install -e .
+git clone git@github.com:PiFarn/lair-z3.git && cd lair-z3
+python -m venv .venv && source .venv/bin/activate && pip install -e .
 ```
 
 ### 2. Run the Included Demo (`examples/demo_payment_guard.py`)
