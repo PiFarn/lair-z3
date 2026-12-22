@@ -225,7 +225,8 @@ class LairEngine:
     def extract_brace_lang_sketches(
         self, source_code: str, func_name: str, lang: str = "rust", source_obj: str = "Input"
     ) -> List[LairMorphism]:
-        clean_src = re.sub(r'//.*', '', source_code)
+        clean_src = re.sub(r'/\*.*?\*/', '', source_code, flags=re.DOTALL)
+        clean_src = re.sub(r'//.*', '', clean_src)
         fn_match = re.search(rf'\b{re.escape(func_name)}\s*(?:<[^>]+>)?\s*\([^)]*\)[^{{]*\{{', clean_src)
         if not fn_match:
             raise ValueError(f"Function '{func_name}' not found in {lang} source.")
@@ -295,16 +296,43 @@ class LairEngine:
                 if idx >= n:
                     break
                 if re.match(r'if\b', block_txt[idx:]):
-                    cond_raw, after_cond = read_cond(block_txt, idx + 2)
-                    cond_py = c_cond_to_py(cond_raw)
-                    if_body, after_if = extract_block(block_txt, after_cond)
-                    if_exits = walk_brace_stmts(if_body, cur_conds + [f"({cond_py})"])
-                    exit_paths.extend(if_exits)
-                    idx = after_if
+                    chain_conds = list(cur_conds)
+                    chain_exits: List[List[str]] = []
+                    has_final_else = False
+                    pos = idx
+                    while pos < n:
+                        while pos < n and block_txt[pos].isspace():
+                            pos += 1
+                        if re.match(r'if\b', block_txt[pos:]):
+                            cond_raw, after_cond = read_cond(block_txt, pos + 2)
+                            cond_py = c_cond_to_py(cond_raw)
+                            if_body, after_if = extract_block(block_txt, after_cond)
+                            b_exits = walk_brace_stmts(if_body, chain_conds + [f"({cond_py})"])
+                            chain_exits.extend(b_exits)
+                            chain_conds.append(f"Not({cond_py})")
+                            pos = after_if
+                            while pos < n and block_txt[pos].isspace():
+                                pos += 1
+                            if re.match(r'else\b', block_txt[pos:]):
+                                pos += 4
+                                continue
+                            break
+                        else:
+                            else_body, after_else = extract_block(block_txt, pos)
+                            b_exits = walk_brace_stmts(else_body, chain_conds)
+                            chain_exits.extend(b_exits)
+                            has_final_else = True
+                            pos = after_else
+                            break
+
+                    exit_paths.extend(chain_exits)
+                    idx = pos
+                    if has_final_else:
+                        break
                     base_len = len(cur_conds)
-                    guards = [" and ".join(e[base_len:]) for e in if_exits if len(e) > base_len]
+                    guards = [" and ".join(e[base_len:]) for e in chain_exits if len(e) > base_len]
                     if guards:
-                        combined = f"Or({", ".join(guards)})" if len(guards) > 1 else guards[0]
+                        combined = f"Or({', '.join(guards)})" if len(guards) > 1 else guards[0]
                         cur_conds.append(f"Not({combined})")
                 elif re.match(r'return\b', block_txt[idx:]):
                     semi = block_txt.find(';', idx)
@@ -376,14 +404,31 @@ class LairEngine:
             lines.append("}")
             return "\n".join(lines)
 
+        if lang_norm in ("cpp", "c++", "cxx"):
+            ty_map = {"Real": "double", "Int": "int64_t", "Bool": "bool", "String": "const char*"}
+            params = ", ".join(f"{ty_map.get(t, 'double')} {k}" for k, t in self.var_types.items())
+            lines = [f"const char* {func_name}({params}) {{"]
+            for m in sorted_rules:
+                cond = to_c_expr(m.pre_condition)
+                lines.append(f'    if ({cond}) {{ return "{m.target_obj}"; }}')
+            lines.append('    return "UNCOVERED_FALLBACK";')
+            lines.append("}")
+            return "\n".join(lines)
+
         if lang_norm in ("ts", "typescript", "js"):
             ty_map = {"Real": "number", "Int": "number", "Bool": "boolean", "String": "string"}
             params = ", ".join(f"{k}: {ty_map.get(t, 'number')}" for k, t in self.var_types.items())
             lines = [f"export function {func_name}({params}): string {{"]
             for m in sorted_rules:
                 cond = to_c_expr(m.pre_condition)
-                lines.append(f"  if ({cond}) {{ return \"{m.target_obj}\"; }}")
-            lines.append("  return \"UNCOVERED_FALLBACK\";")
+        if lang_norm in ("ts", "typescript", "js"):
+            ty_map = {"Real": "number", "Int": "number", "Bool": "boolean", "String": "string"}
+            params = ", ".join(f"{k}: {ty_map.get(t, 'number')}" for k, t in self.var_types.items())
+            lines = [f"export function {func_name}({params}): string {{"]
+            for m in sorted_rules:
+                cond = to_c_expr(m.pre_condition)
+                lines.append(f'  if ({cond}) {{ return "{m.target_obj}"; }}')
+            lines.append('  return "UNCOVERED_FALLBACK";')
             lines.append("}")
             return "\n".join(lines)
 
@@ -392,9 +437,10 @@ class LairEngine:
         for idx, m in enumerate(sorted_rules):
             kw = "if" if idx == 0 else "elif"
             lines.append(f"    {kw} {m.pre_condition}:")
-            lines.append(f"        return \"{m.target_obj}\"")
-        lines.append("    return \"UNCOVERED_FALLBACK\"")
+            lines.append(f'        return "{m.target_obj}"')
+        lines.append('    return "UNCOVERED_FALLBACK"')
         return "\n".join(lines)
+
 
     def extract_ast_sketches(self, source_code: str, func_name: str, source_obj: str = "Input") -> List[LairMorphism]:
         """

@@ -76,6 +76,28 @@ def calc_position_size(equity: float, entry: float, stop_loss: float) -> float:
         self.assertEqual(verdict["status"], "CONFLICT")
         self.assertTrue(any("DIVISION BY ZERO" in d for d in verdict["details"]))
 
+    def test_cpp_else_if_else_and_compilation(self):
+        cpp_src = """
+        const char* route_order(double spread, bool is_maker) {
+            if (spread <= 0.0) {
+                return "REJECT_INVALID_SPREAD";
+            } else if (is_maker && spread > 5.0) {
+                return "POST_LIMIT_MAKER";
+            } else {
+                return "SEND_MARKET_TAKER";
+            }
+        }
+        """
+        engine = LairEngine()
+        sketches = engine.extract_sketches(cpp_src, "route_order", lang="cpp")
+        self.assertEqual(len(sketches), 3)
+        verdict = engine.audit_patchwork(sketches)
+        self.assertEqual(verdict["status"], "VALID")
+
+        cpp_out = engine.compile_to_language(lang="cpp", func_name="route_order_verified")
+        self.assertIn("const char* route_order_verified(", cpp_out)
+        self.assertIn("POST_LIMIT_MAKER", cpp_out)
+
 
 if __name__ == "__main__":
     unittest.main()
