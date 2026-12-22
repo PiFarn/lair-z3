@@ -346,11 +346,17 @@ class LairEngine:
             return exit_paths
 
         walk_brace_stmts(body, [])
-        ignored = {"and", "or", "not", "And", "Or", "Not", "Implies", "Min", "Max", "Abs", "True", "False", "None"}
+        ignored = {
+            "and", "or", "not", "if", "else",
+            "And", "Or", "Not", "Implies", "If", "Min", "Max", "Abs",
+            "True", "False", "None",
+        }
         sketches: List[LairMorphism] = []
         for idx, (conds, ret_val) in enumerate(branches, start=1):
             final_expr = " and ".join(conds) if conds else "True"
-            for tok in re.findall(r'\b[a-zA-Z_][a-zA-Z0-9_]*\b', final_expr):
+            expr_no_strings = re.sub(r"""(['"]).*?\1""", "", final_expr)
+            for tok in re.findall(r'\b[a-zA-Z_][a-zA-Z0-9_]*\b', expr_no_strings):
+
                 if tok not in ignored:
                     if tok.startswith("len_"):
                         self._register_auto_var(tok, "Int")
@@ -415,12 +421,6 @@ class LairEngine:
             lines.append("}")
             return "\n".join(lines)
 
-        if lang_norm in ("ts", "typescript", "js"):
-            ty_map = {"Real": "number", "Int": "number", "Bool": "boolean", "String": "string"}
-            params = ", ".join(f"{k}: {ty_map.get(t, 'number')}" for k, t in self.var_types.items())
-            lines = [f"export function {func_name}({params}): string {{"]
-            for m in sorted_rules:
-                cond = to_c_expr(m.pre_condition)
         if lang_norm in ("ts", "typescript", "js"):
             ty_map = {"Real": "number", "Int": "number", "Bool": "boolean", "String": "string"}
             params = ", ".join(f"{k}: {ty_map.get(t, 'number')}" for k, t in self.var_types.items())
@@ -559,12 +559,18 @@ class LairEngine:
 
         walk_block(target_fn.body, [], {})
 
-        ignored = {"And", "Or", "Not", "Implies", "Min", "Max", "Abs", "int", "float", "abs", "True", "False", "None"}
+        ignored = {
+            "and", "or", "not", "if", "else",
+            "And", "Or", "Not", "Implies", "If", "Min", "Max", "Abs",
+            "int", "float", "abs", "True", "False", "None",
+        }
         sketches: List[LairMorphism] = []
 
         all_exprs_for_vars = [cond for conds, _ in branches for cond in conds] + [d for _, d in self.div_guards]
         for expr in all_exprs_for_vars:
-            for tok in re.findall(r'\b[a-zA-Z_][a-zA-Z0-9_]*\b', expr):
+            expr_no_strings = re.sub(r"""(['"]).*?\1""", "", expr)
+            for tok in re.findall(r'\b[a-zA-Z_][a-zA-Z0-9_]*\b', expr_no_strings):
+
                 if tok not in ignored:
                     if tok.startswith("len_"):
                         self._register_auto_var(tok, "Int")
