@@ -551,12 +551,13 @@ class LairEngine:
 
         def _extract_model_dict(mod: z3.ModelRef) -> Dict[str, Any]:
             w_dict: Dict[str, Any] = {}
-            all_names = list(self.vars_before.keys()) + [
-                d.name() for d in mod.decls() if d.name() not in self.vars_before
-            ]
-            for name in all_names:
-                z3_var = self.vars_before.get(name)
-                raw_val = mod.eval(z3_var, model_completion=True) if z3_var is not None else mod[name]
+            targets: Dict[str, Any] = dict(self.vars_before)
+            for d in mod.decls():
+                if d.name() not in targets and d.arity() == 0:
+                    targets[d.name()] = d()
+
+            for name, z3_obj in targets.items():
+                raw_val = mod.eval(z3_obj, model_completion=True)
                 val_s = str(raw_val)
                 vtype = self.var_types.get(name, "Real")
                 if "/" in val_s and vtype == "Real":
@@ -571,6 +572,7 @@ class LairEngine:
                 else:
                     w_dict[name] = val_s
             return w_dict
+
 
 
         active_rules: List[LairMorphism] = []
