@@ -22,6 +22,16 @@ Online LLMs write code fast, but they reason probabilistically. On real business
 
 ---
 
+## Empowering Lightweight Local LLMs (3B, 7B) on CPU
+
+`lair-z3` is specifically built to make small, fast local models (such as **Qwen2.5-Coder 3B / 7B** running via Ollama on CPU without a GPU) reliable for production code generation:
+
+* **Spec-First & Best-of-N Synthesis:** Instead of trusting a single probabilistic completion, a lightweight 3B model generates multiple candidates that `lair-z3` formally audits in milliseconds—rejecting dead branches, division-by-zero bugs, or invariant violations before any file is written.
+* **Exact Z3 Counterexamples as Feedback:** When a 3B model makes a logical mistake, `lair-z3 audit --llm-feedback` returns the exact counterexample so the small model self-corrects on its second pass.
+* **Zero-Hallucination SFT & DPO Dataset Generation:** Every Z3-proven candidate and `(rejected, chosen)` repair pair is logged into `worker/lair_memory.jsonl` to distill specialized local `.gguf` weights (`worker/train_lora_gguf.py`).
+
+---
+
 ## Quickstart (60 Seconds)
 
 ### 1. Install

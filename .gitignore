@@ -7,3 +7,23 @@ build/
 .pytest_cache/
 *.lair.json
 *.patchwork.json
+
+# Local hardware/backup files not part of core agnostics
+worker/thermal_guard.py
+worker/*.bak*
+
+# Local neuro-symbolic state, logs & hardware-specific files
+worker/*.jsonl
+worker/*.gguf*
+worker/*.bak*
+worker/*.env
+worker/best_model.json
+worker/.dataset_state.json
+worker/READY_FOR_LORA_TRAIN.json
+worker/Modelfile.*
+worker/thermal_guard.py
+worker.log
+tasks.txt
+tests/test_ai_generated.py
+tests/test_cpu_ml_predictor.py
+tests/test_verified_*.py
