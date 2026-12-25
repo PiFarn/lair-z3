@@ -161,9 +161,9 @@ assert verdict["status"] == "VALID"
 
 | Construct (C. Lair) | Class in `lair-z3` | Practical Role |
 | :--- | :--- | :--- |
-| **Projective & Inductive Sketches** | `LairMorphism`, `UniversalCocone`, `CommutativeDiagram` | Directed graphs with pre/post-conditions, partition exhaustiveness (cocones), and path commutativity (\(g \circ f = h\)). |
-| **Pullbacks (\(A \times_S B\))** | `Pullback` | Enforces synchronization invariants across independent subsystems. |
-| **Recursive Frames (\(N_0 \to N_1 \to N_k\))** | `RecursiveMetaRule`, `active_regimes` | Reifies level-0 rules into level-1 objects to enforce global meta-rules across operational modes (`REAL_PROD`, `DRY_RUN`). |
+| **Projective & Inductive Sketches** | `LairMorphism`, `UniversalCocone`, `CommutativeDiagram` | Directed graphs with pre/post-conditions, partition exhaustiveness (cocones), and path commutativity ($g \circ f = h$). |
+| **Pullbacks ($A \times_S B$)** | `Pullback` | Enforces synchronization invariants across independent subsystems. |
+| **Recursive Frames ($N_0 \to N_1 \to N_k$)** | `RecursiveMetaRule`, `active_regimes` | Reifies level-0 rules into level-1 objects to enforce global meta-rules across operational modes (`REAL_PROD`, `DRY_RUN`). |
 | **Patchworks & Colimits** | `lair-z3 merge`, `LairEngine` | Glues separate modules together and surfaces boundary conflicts as concrete Z3 counterexamples. |
 | **Paraconsistent Semantics (Belnap)** | `belnap_mode=True` | Quarantines conflicting rules locally without halting healthy subsystems. |
 
